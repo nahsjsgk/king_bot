@@ -1,0 +1,1175 @@
+import asyncio
+import logging
+import time
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.filters import CommandStart, Command
+from aiogram.types import (
+    Message, CallbackQuery,
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove
+)
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
+import html
+
+from telethon import TelegramClient
+from telethon.sessions import StringSession
+from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError, FloodWaitError, PasswordHashInvalidError
+
+from config import BOT_TOKEN, ADMIN_IDS, BRAND_NAME, CHANNEL_SOON_TEXT, API_ID, API_HASH, PANEL_TITLE, PANEL_IMAGE_URL, PANEL_IMAGE_PATH
+from db import Database, now_ts
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("king")
+
+class _LazyDB:
+    _inst = None
+    def _db(self):
+        if self._inst is None:
+            self._inst = Database()
+        return self._inst
+    def __getattr__(self, name):
+        return getattr(self._db(), name)
+
+db = _LazyDB()
+router = Router()
+
+# Multi-user selfbot manager (set by main.py)
+manager = None
+
+# Pending login states: {telegram_user_id: {"client": TelegramClient, "phone": str, "phone_code_hash": str}}
+pending_logins = {}
+
+
+# ---------- main menu (KING) ----------
+def main_menu(self_expiry_text: str = "—") -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text=" مدیریت سلف", callback_data="self_panel")
+    kb.button(text=f"انقضا: {self_expiry_text}", callback_data="noop")
+    kb.button(text="زیرمجموعه", callback_data="invite")
+    kb.button(text=" سلف بات چیست؟", callback_data="self_what_is_main")
+    kb.button(text=" حساب کاربری", callback_data="account")
+
+    # Channel: soon or real link
+    if CHANNEL_URL:
+        kb.button(text=f" {CHANNEL_TITLE}", url=CHANNEL_URL)
+    else:
+        kb.button(text=f" {CHANNEL_TITLE} (بزودی)", callback_data="channel_soon")
+
+    # layout: 1,1,2,1,1
+    kb.adjust(1, 1, 2, 1, 1)
+    return kb.as_markup()
+
+
+# ---------- self panel ----------
+def self_panel_inactive() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="فعالسازی سلف", callback_data="self_activate_new")
+    kb.button(text="بازگشت", callback_data="back")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def self_panel_active() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="وضعیت سلف", callback_data="self_status")
+    kb.button(text="حذف / قطع سلف", callback_data="self_deactivate")
+    kb.button(text="بازگشت", callback_data="back")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+def self_activate_confirm() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="ارسال شماره", callback_data="self_send_phone")
+    kb.button(text="بازگشت", callback_data="self_panel")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+# ---------- account ----------
+def account_kb(name: str, user_id: int, referrals: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text=name, callback_data="noop")
+    kb.button(text="نام اکانت", callback_data="noop")
+    kb.button(text=str(user_id), callback_data="noop")
+    kb.button(text="آیدی عددی", callback_data="noop")
+    kb.button(text=str(referrals), callback_data="noop")
+    kb.button(text="تعداد رفرال", callback_data="noop")
+    kb.button(text="بازگشت", callback_data="account_back")
+    kb.adjust(2, 2, 2, 1)
+    return kb.as_markup()
+
+
+# ---------- misc ----------
+def back_only(data: str = "back") -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="بازگشت", callback_data=data)
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+# ---------- FSM ----------
+class SelfActivate(StatesGroup):
+    waiting_phone = State()
+    waiting_code = State()
+    waiting_password = State()
+
+
+# ---------- helpers ----------
+def fmt_expiry(ts: Optional[int]) -> str:
+    if not ts:
+        return "—"
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc) + timedelta(hours=3, minutes=30)
+    return dt.strftime("%Y/%m/%d %H:%M")
+
+
+def is_admin(user_id: int) -> bool:
+    return user_id in ADMIN_IDS
+
+
+def main_menu_for(user_id: int) -> InlineKeyboardMarkup:
+    u = db.get_user(user_id)
+    exp = None
+    if u and u.get("self_active") and u.get("self_expiry"):
+        if u["self_expiry"] > now_ts():
+            exp = fmt_expiry(u["self_expiry"])
+    return main_menu(exp or "—")
+
+
+async def safe_edit(message: Message, text: str, reply_markup=None, parse_mode=ParseMode.HTML):
+    try:
+        await message.edit_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+    except TelegramBadRequest as e:
+        msg = str(e).lower()
+        if "message is not modified" in msg:
+            try:
+                await message.edit_reply_markup(reply_markup=reply_markup)
+            except Exception:
+                pass
+        else:
+            try:
+                await message.answer(text, reply_markup=reply_markup, parse_mode=parse_mode)
+            except Exception:
+                pass
+
+
+async def show_main_menu_target(message: Message, user_id: int, edit: bool = False):
+    text = f"به ربات <b>{html.escape(BRAND_NAME)}</b> خوش اومدی 👇"
+    markup = main_menu_for(user_id)
+    if edit:
+        await safe_edit(message, text, reply_markup=markup)
+    else:
+        await message.answer(text, reply_markup=markup)
+
+
+# ---------- /start ----------
+@router.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
+
+    args = (message.text or "").split(maxsplit=1)
+    referrer_id = None
+    if len(args) > 1:
+        payload = args[1].strip()
+        if payload.startswith("ref_"):
+            payload = payload[4:]
+        if payload.isdigit():
+            referrer_id = int(payload)
+
+    user = message.from_user
+    existed = db.get_user(user.id) is not None
+    db.ensure_user(user.id, name=user.full_name or "", username=user.username or "", referrer_id=referrer_id)
+
+    if not existed and referrer_id and referrer_id != user.id:
+        ref_user = db.get_user(referrer_id)
+        if ref_user:
+            try:
+                await message.bot.send_message(
+                    referrer_id,
+                    "🎉 یک کاربر جدید با لینک شما وارد ربات شد!"
+                )
+            except Exception:
+                pass
+
+    await show_main_menu_target(message, user.id, edit=False)
+
+
+async def _cleanup_pending_login(uid: int):
+    pending = pending_logins.pop(uid, None)
+    if pending:
+        try:
+            await pending["client"].disconnect()
+        except Exception:
+            pass
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext):
+    await _cleanup_pending_login(message.from_user.id)
+    await state.clear()
+    await message.answer("لغو شد.", reply_markup=main_menu_for(message.from_user.id))
+
+
+# ---------- noop / channel soon ----------
+@router.callback_query(F.data == "noop")
+async def cb_noop(call: CallbackQuery):
+    await call.answer()
+
+
+@router.callback_query(F.data == "channel_soon")
+async def cb_channel_soon(call: CallbackQuery):
+    await call.answer(CHANNEL_SOON_TEXT, show_alert=True)
+
+
+# ---------- back to main ----------
+@router.callback_query(F.data == "back")
+async def cb_back(call: CallbackQuery, state: FSMContext):
+    await _cleanup_pending_login(call.from_user.id)
+    await state.clear()
+    db.ensure_user(call.from_user.id, call.from_user.full_name or "", call.from_user.username or "")
+    await call.answer()
+    await show_main_menu_target(call.message, call.from_user.id, edit=True)
+
+
+@router.callback_query(F.data == "account_back")
+async def cb_account_back(call: CallbackQuery, state: FSMContext):
+    await cb_back(call, state)
+
+
+# ---------- account ----------
+@router.callback_query(F.data == "account")
+async def cb_account(call: CallbackQuery):
+    db.ensure_user(call.from_user.id, call.from_user.full_name or "", call.from_user.username or "")
+    u = db.get_user(call.from_user.id)
+    refs = db.count_referrals(call.from_user.id)
+    name = html.escape((call.from_user.full_name or "—").strip() or "—")
+    markup = account_kb(name=name, user_id=call.from_user.id, referrals=refs)
+    await call.answer()
+    await safe_edit(call.message, "حساب کاربری شما:", reply_markup=markup)
+
+
+# ---------- self panel ----------
+@router.callback_query(F.data == "self_panel")
+async def cb_self_panel(call: CallbackQuery, state: FSMContext):
+    await _cleanup_pending_login(call.from_user.id)
+    await state.clear()
+    db.ensure_user(call.from_user.id, call.from_user.full_name or "", call.from_user.username or "")
+    u = db.get_user(call.from_user.id)
+    active = bool(u and u.get("self_active") and (u.get("self_expiry") or 0) > now_ts())
+    running = bool(manager and manager.is_running(call.from_user.id))
+    await call.answer()
+    if active:
+        text = (
+            "1️⃣ <b>مدیریت سلف</b>\n\n"
+            f"✅ سلف شما فعال است.\n"
+            f"⚙️ وضعیت اجرا: {'در حال اجرا' if running else 'متوقف/در انتظار'}\n"
+            f"📅 انقضا: {fmt_expiry(u.get('self_expiry'))}\n"
+        )
+        await safe_edit(call.message, text, reply_markup=self_panel_active())
+    else:
+        text = "1️⃣ <b>مدیریت سلف</b>"
+        await safe_edit(call.message, text, reply_markup=self_panel_inactive())
+
+
+
+@router.callback_query(F.data == "self_activate_new")
+async def cb_self_activate_new(call: CallbackQuery, state: FSMContext):
+    if not API_ID or not API_HASH:
+        await call.answer("API_ID/API_HASH تنظیم نشده. به ادمین اطلاع بده.", show_alert=True)
+        return
+    await call.answer()
+    await state.set_state(SelfActivate.waiting_phone)
+    text = "لطفا شماره موبایل خود را وارد کنید:\n\nمثال: <code>+98912xxxxxxx</code>"
+    await safe_edit(call.message, text, reply_markup=self_activate_confirm())
+    contact_kb = ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="ارسال شماره", request_contact=True)]],
+        resize_keyboard=True,
+        one_time_keyboard=True
+    )
+    await call.message.answer("روی دکمه‌ی «ارسال شماره» پایین صفحه بزن یا شماره را دستی بفرست.", reply_markup=contact_kb)
+
+
+@router.callback_query(F.data == "self_send_phone")
+async def cb_self_send_phone(call: CallbackQuery, state: FSMContext):
+    await call.answer("از دکمه «ارسال شماره» پایین صفحه استفاده کنید یا شماره را دستی بفرست.", show_alert=True)
+
+
+async def _start_login_for_phone(message: Message, state: FSMContext, phone: str):
+    """Create Telethon client, send code, store pending login."""
+    uid = message.from_user.id
+    # cleanup previous
+    old = pending_logins.get(uid)
+    if old:
+        try:
+            await old["client"].disconnect()
+        except Exception:
+            pass
+        pending_logins.pop(uid, None)
+
+    client = TelegramClient(StringSession(), API_ID, API_HASH)
+    await client.connect()
+    try:
+        sent = await client.send_code_request(phone)
+    except PhoneNumberInvalidError:
+        await client.disconnect()
+        await message.answer("❌ شماره نامعتبر است. دوباره بفرست.", reply_markup=ReplyKeyboardRemove())
+        return
+    except FloodWaitError as e:
+        await client.disconnect()
+        await message.answer(f"❌ تلگرام محدودیت گذاشته. {e.seconds} ثانیه بعد دوباره تلاش کن.", reply_markup=ReplyKeyboardRemove())
+        return
+    except Exception as e:
+        await client.disconnect()
+        await message.answer(f"❌ خطا در ارسال کد: {html.escape(str(e))}", reply_markup=ReplyKeyboardRemove())
+        return
+
+    pending_logins[uid] = {
+        "client": client,
+        "phone": phone,
+        "phone_code_hash": sent.phone_code_hash,
+    }
+    await state.set_state(SelfActivate.waiting_code)
+    await state.update_data(phone=phone)
+    await message.answer("✅ شماره دریافت شد. کد تایید تلگرام برات ارسال شد.", reply_markup=ReplyKeyboardRemove())
+    await message.answer(
+        "کد تایید تلگرام را ارسال کنید.\n"
+        "⚠️ برای جلوگیری از باطل شدن کد، بین ارقام فاصله بگذارید. مثال: <code>1 2 3 4 5</code>",
+        parse_mode=ParseMode.HTML
+    )
+
+
+@router.message(SelfActivate.waiting_phone, F.contact)
+async def self_receive_phone_contact(message: Message, state: FSMContext):
+    contact = message.contact
+    phone = contact.phone_number or ""
+    if not phone.startswith("+"):
+        phone = "+" + phone
+    await _start_login_for_phone(message, state, phone)
+
+
+@router.message(SelfActivate.waiting_phone)
+async def self_receive_phone_text(message: Message, state: FSMContext):
+    phone = (message.text or "").strip().replace(" ", "")
+    if not phone.startswith("+") or len(phone) < 10:
+        await message.answer("❌ شماره نامعتبر است. شماره را با کد کشور بفرستید. مثال: <code>+98912xxxxxxx</code>", parse_mode=ParseMode.HTML)
+        return
+    await _start_login_for_phone(message, state, phone)
+
+
+async def _finalize_self_login(message: Message, state: FSMContext, client: TelegramClient, phone: str):
+    """Save session, start selfbot instance, notify user."""
+    uid = message.from_user.id
+    session_string = client.session.save()
+    me = await client.get_me()
+    tg_id = me.id
+
+    # Save to DB
+    db.save_session(uid, phone, session_string, active=True)
+    # Set expiry 30 days by default (can be changed by admin)
+    expiry = now_ts() + 30 * 86400
+    db.ensure_user(uid, message.from_user.full_name or "", message.from_user.username or "")
+    db.set_self_active(uid, True, expiry, phone)
+
+    # cleanup pending login client first (avoid two clients on same session)
+    pending = pending_logins.pop(uid, None)
+    if pending:
+        try:
+            await pending["client"].disconnect()
+        except Exception:
+            pass
+
+    # Start running selfbot instance
+    global manager
+    if manager is not None:
+        try:
+            await manager.start_for_user(uid, session_string)
+        except Exception as e:
+            log.exception("Failed to start selfbot instance for %s: %s", uid, e)
+            await message.answer(
+                "⚠️ لاگین موفق شد ولی اجرای سلف‌بات با خطا مواجه شد. "
+                f"خطا: <code>{html.escape(str(e))}</code>\n"
+                "ادمین می‌تواند بعداً بررسی کند.",
+                parse_mode=ParseMode.HTML
+            )
+
+    await state.clear()
+    await message.answer(
+        "✅ سلف با موفقیت فعال شد!\n\n"
+        f"📱 شماره: <code>{html.escape(phone)}</code>\n"
+        f"👤 اکانت: <code>{tg_id}</code>\n"
+        f"📅 انقضا: {fmt_expiry(expiry)}\n\n"
+        "حالا در هر چتی دستور <code>.پنل</code> را بفرست.",
+        parse_mode=ParseMode.HTML
+    )
+
+
+@router.message(SelfActivate.waiting_code)
+async def self_receive_code(message: Message, state: FSMContext):
+    code = (message.text or "").replace(" ", "").strip()
+    if not code.isdigit() or len(code) < 4:
+        await message.answer("❌ کد نامعتبر است. دوباره بفرستید (با فاصله بین ارقام).")
+        return
+    uid = message.from_user.id
+    pending = pending_logins.get(uid)
+    if not pending:
+        await state.clear()
+        await message.answer("❌ نشست لاگین پیدا نشد. دوباره از «فعالسازی سلف» شروع کن.")
+        return
+    client = pending["client"]
+    phone = pending["phone"]
+    phone_code_hash = pending["phone_code_hash"]
+    try:
+        await client.sign_in(phone, code, phone_code_hash=phone_code_hash)
+    except SessionPasswordNeededError:
+        await state.set_state(SelfActivate.waiting_password)
+        await message.answer("🔐 این اکانت رمز دو مرحله‌ای (2FA) دارد. رمز را ارسال کنید:")
+        return
+    except PhoneCodeInvalidError:
+        await message.answer("❌ کد اشتباه است. دوباره بفرست.")
+        return
+    except Exception as e:
+        await message.answer(f"❌ خطا در ورود: {html.escape(str(e))}")
+        return
+
+    await _finalize_self_login(message, state, client, phone)
+
+
+@router.message(SelfActivate.waiting_password)
+async def self_receive_password(message: Message, state: FSMContext):
+    password = (message.text or "").strip()
+    if not password:
+        await message.answer("رمز را ارسال کنید.")
+        return
+    uid = message.from_user.id
+    pending = pending_logins.get(uid)
+    if not pending:
+        await state.clear()
+        await message.answer("❌ نشست لاگین پیدا نشد. دوباره شروع کن.")
+        return
+    client = pending["client"]
+    phone = pending["phone"]
+    try:
+        await client.sign_in(password=password)
+    except PasswordHashInvalidError:
+        await message.answer("❌ رمز دو مرحله‌ای اشتباه است. دوباره بفرست.")
+        return
+    except Exception as e:
+        await message.answer(f"❌ خطا: {html.escape(str(e))}")
+        return
+
+    await _finalize_self_login(message, state, client, phone)
+
+
+@router.callback_query(F.data == "self_status")
+async def cb_self_status(call: CallbackQuery):
+    db.ensure_user(call.from_user.id, call.from_user.full_name or "", call.from_user.username or "")
+    u = db.get_user(call.from_user.id)
+    await call.answer()
+    if u and u.get("self_active") and (u.get("self_expiry") or 0) > now_ts():
+        text = (
+            "✅ <b>وضعیت سلف</b>\n\n"
+            f"📱 شماره: <code>{html.escape(u.get('self_phone') or '—')}</code>\n"
+            f"📅 انقضا: {fmt_expiry(u.get('self_expiry'))}\n"
+            f"⏳ باقی‌مانده: {max(0, (u['self_expiry'] - now_ts()) // 86400)} روز"
+        )
+    else:
+        text = "⚠️ سلف فعالی ندارید."
+    await safe_edit(call.message, text, reply_markup=back_only("self_panel"))
+
+
+@router.callback_query(F.data == "self_deactivate")
+async def cb_self_deactivate(call: CallbackQuery):
+    db.ensure_user(call.from_user.id, call.from_user.full_name or "", call.from_user.username or "")
+    uid = call.from_user.id
+    # stop running instance
+    global manager
+    if manager is not None:
+        try:
+            await manager.stop_for_user(uid, mark_inactive=True)
+        except Exception:
+            pass
+    db.set_self_active(uid, False, None)
+    db.set_session_active(uid, False)
+    await call.answer("سلف غیرفعال شد.", show_alert=True)
+    await safe_edit(call.message, "1️⃣ <b>مدیریت سلف</b>", reply_markup=self_panel_inactive())
+
+
+# ---------- invite / referral ----------
+@router.callback_query(F.data == "invite")
+async def cb_invite(call: CallbackQuery):
+    db.ensure_user(call.from_user.id, call.from_user.full_name or "", call.from_user.username or "")
+    refs = db.count_referrals(call.from_user.id)
+    bot_info = await call.bot.get_me()
+    link = f"https://t.me/{bot_info.username}?start=ref_{call.from_user.id}"
+    text = (
+        "👥 <b>زیرمجموعه‌گیری</b>\n\n"
+        f"🔗 لینک دعوت شما:\n<code>{html.escape(link)}</code>\n\n"
+        f"👤 تعداد زیرمجموعه‌ها: <b>{refs}</b> نفر\n\n"
+        "با ارسال این لینک برای دوستانت، بعد از ورودشون به ربات عضو مجموعه‌ات میشن."
+    )
+    await call.answer()
+    await safe_edit(call.message, text, reply_markup=back_only("back"))
+
+
+# ---------- what is self bot ----------
+@router.callback_query(F.data == "self_what_is_main")
+async def cb_what_is_self(call: CallbackQuery):
+    text = (
+        "1️⃣ سلف بات چیست؟\n\n"
+        "سلف به رباتی گفته میشه که روی اکانت شما نصب میشه و امکانات خاصی رو در اختیارتون میزاره.\n\n"
+        "لازم به ذکر هست که نصب شدن بر روی اکانت شما به معنی وارد شدن ربات به اکانت شما هست "
+        "( به دلیل دستور گرفتن و انجام فعالیت ها )\n\n"
+        "از جمله امکاناتی که در اختیار شما قرار میدهد شامل موارد زیر است:\n\n"
+        "❈ گذاشتن ساعت با فونت های مختلف بر روی بیو، اسم\n"
+        "❈ قابلیت تنظیم حالت خوانده شدن خودکار پیام ها\n"
+        "❈ تنظیم حالت پاسخ خودکار\n"
+        "❈ جواب دادن به شخصی که به شما توهین میکنه\n"
+        "❈ اعلان پیام ادیت و حذف شده در پیوی\n"
+        "❈ نمایش قلب متحرک با ۴۰ رنگ مختلف\n"
+        "❈ تنظیم فونت پیام‌های ارسالی\n"
+        "❈ ارسال اسپم در هر چتی\n"
+        "❈ تنظیم تبچی و فوروارد خودکار\n"
+        "❈ تبدیل متن به صدا\n"
+        "❈ دریافت آب و هوا، قیمت ارز، اخبار و اطلاعات ویکی‌پدیا\n\n"
+        "⚠️ توجه: بعد از فعال سازی سلف در همین چت دستور .پنل را ارسال کنید."
+    )
+    await call.answer()
+    await safe_edit(call.message, text, reply_markup=back_only("back"))
+
+
+# ---------- admin ----------
+@router.message(Command("admin"))
+async def cmd_admin(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    total = db.total_users()
+    running = manager.running_count() if manager else 0
+    sessions = len(db.list_active_sessions())
+    text = (
+        "🛠 <b>پنل ادمین</b>\n\n"
+        f"👥 تعداد کاربران: {total}\n"
+        f"🤖 سلف‌های فعال (DB): {sessions}\n"
+        f"⚙️ سلف‌های در حال اجرا: {running}\n\n"
+        "دستورات:\n"
+        "<code>/stats</code>\n"
+        "<code>/set_self &lt;user_id&gt; &lt;days&gt;</code>\n"
+        "<code>/unset_self &lt;user_id&gt;</code>\n"
+        "<code>/broadcast &lt;text&gt;</code> (یا ریپلای)\n"
+    )
+    await message.answer(text, parse_mode=ParseMode.HTML)
+
+
+@router.message(Command("stats"))
+async def cmd_stats(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    await message.answer(f"👥 کاربران: {db.total_users()}")
+
+
+@router.message(Command("set_self"))
+async def cmd_set_self(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 3:
+        await message.answer("فرمت: /set_self <user_id> <days>")
+        return
+    uid, days = int(parts[1]), int(parts[2])
+    if not db.get_user(uid):
+        await message.answer("کاربر پیدا نشد.")
+        return
+    expiry = now_ts() + days * 86400
+    db.set_self_active(uid, True, expiry)
+    await message.answer(f"✅ سلف کاربر {uid} تا {fmt_expiry(expiry)} فعال شد.")
+    try:
+        await message.bot.send_message(uid, f"✅ سلف شما فعال شد!\n📅 انقضا: {fmt_expiry(expiry)}")
+    except Exception:
+        pass
+
+
+@router.message(Command("unset_self"))
+async def cmd_unset_self(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2:
+        await message.answer("فرمت: /unset_self <user_id>")
+        return
+    uid = int(parts[1])
+    db.set_self_active(uid, False, None)
+    await message.answer(f"✅ سلف کاربر {uid} غیرفعال شد.")
+
+
+@router.message(Command("broadcast"))
+async def cmd_broadcast(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    text = ""
+    if message.reply_to_message:
+        text = message.reply_to_message.text or message.reply_to_message.caption or ""
+    else:
+        parts = (message.text or "").split(maxsplit=1)
+        text = parts[1] if len(parts) > 1 else ""
+    if not text:
+        await message.answer("متن همگانی را بعد از دستور بنویس یا روی یک پیام ریپلای کن.")
+        return
+    import sqlite3
+    con = sqlite3.connect(db.path)
+    cur = con.cursor()
+    cur.execute("SELECT user_id FROM users")
+    ids = [r[0] for r in cur.fetchall()]
+    con.close()
+    ok = 0
+    fail = 0
+    for uid in ids:
+        try:
+            await message.bot.send_message(uid, text)
+            ok += 1
+        except Exception:
+            fail += 1
+        await asyncio.sleep(0.05)
+    await message.answer(f"ارسال شد. موفق: {ok} | ناموفق: {fail}")
+
+
+
+# ---------- PANEL DATA & RENDERING ----------
+# Track expanded sections per (owner_id, message_key)
+# message_key is the inline_message_id (string) when available, else message_id
+expanded_state: Dict[str, set] = {}
+
+
+def is_on(owner_id: int, key: str) -> bool:
+    return db.is_on(owner_id, key)
+
+def on_off_label(owner_id: int, key: str) -> str:
+    return "✓ ᴏɴ" if is_on(owner_id, key) else "✗ ᴏꜰꜰ"
+
+def on_off_fa(owner_id: int, key: str) -> str:
+    return "✓ روشن" if is_on(owner_id, key) else "✗ خاموش"
+
+
+SECTIONS: List[Tuple[str, str, List[Tuple[str, str, str]]]] = [
+    ("مدیریت اکانت", "acc", [
+        ("سکوت کاربران", "user_mute", "menu"),
+        ("قفل پیوی", "lock_pv_commands", "menu"),
+        ("سین خودکار", "auto_seen_commands", "menu"),
+        ("ذخیره پیام", "save_message_commands", "menu"),
+        ("پاکسازی", "clear_commands", "menu"),
+        ("همیشه آنلاین", "online_commands", "menu"),
+        ("بلاک", "block_commands", "menu"),
+        ("دشمنان", "enemy_commands", "menu"),
+        ("دوستان", "friend_commands", "menu"),
+        ("تایپینگ", "typing_commands", "menu"),
+        ("آنتی لاگین", "antilogin_commands", "menu"),
+        ("کپی پروفایل", "copyprofile_commands", "menu"),
+        ("ساعت اسم", "name_clock_commands", "menu"),
+        ("ساعت بیو", "bio_clock_commands", "menu"),
+        ("ست اسم", "set_name_commands", "menu"),
+        ("ست بیو", "set_bio_commands", "menu"),
+        ("عضویت اجباری پیوی", "force_join_commands", "menu"),
+        ("ایموجی پریمیوم", "premium_emoji_commands", "menu"),
+        ("فضولها", "snoop_list", "menu"),
+    ]),
+    ("بازی میوی", "mew", [
+        ("بازی میوبات", "miogame_commands", "menu"),
+        ("میو خودکار", "auto_mew_commands", "menu"),
+        ("پیشی خودکار", "auto_pishi_commands", "menu"),
+        ("ماهیگیری خودکار", "auto_fish_commands", "menu"),
+    ]),
+    ("خودکارها", "auto", [
+        ("منشی خودکار", "auto_reply_commands", "menu"),
+        ("منشی حرفه‌ای", "secretary_commands", "menu"),
+        ("پاسخ خودکار", "keyword_reply_commands", "menu"),
+        ("تبچی خودکار", "tabchi_commands", "menu"),
+        ("بنر خودکار", "banner_commands", "menu"),
+        ("خودکار دلخواه", "custom_auto_commands", "menu"),
+        ("کامنت اول", "first_comment_commands", "menu"),
+        ("ریکت خودکار", "reaction_commands", "menu"),
+    ]),
+    ("ابزارها", "tools", [
+        ("ماشین حساب", "calculator_commands", "menu"),
+        ("تبدیل متن به ویس", "voice_convert", "menu"),
+        ("فونت پیام", "font_commands", "menu"),
+        ("اسپم", "spam_commands", "menu"),
+        ("آب و هوا", "weather_commands", "menu"),
+        ("نرخ ارز", "currency_commands", "menu"),
+        ("اطلاعات کاربر", "info_commands", "menu"),
+        ("آی‌پی", "ip_commands", "menu"),
+        ("ایمیل فیک", "fakemail_commands", "menu"),
+        ("کوتاه کردن لینک", "shorten_commands", "menu"),
+        ("ساخت QR", "qrcode_commands", "menu"),
+        ("بکاپ چت", "backup_commands", "menu"),
+        ("لوکیشن فیک", "location_commands", "menu"),
+        ("لینک‌یاب", "tools2_commands", "menu"),
+        ("گوگل و دیجی‌کالا", "tools2_commands", "menu"),
+        ("شزام و ویس به متن", "media2_commands", "menu"),
+        ("تقلب", "games_commands", "menu"),
+    ]),
+    ("هوش مصنوعی", "ai", [
+        ("هوش مصنوعی", "ai_commands", "menu"),
+        ("تولید تصویر", "image_gen_commands", "menu"),
+        ("ترجمه پیام", "translate_commands", "menu"),
+        ("متن‌خوانی عکس", "ocr_commands", "menu"),
+    ]),
+    ("دانلود و رسانه", "dl", [
+        ("سرچ آهنگ", "song_commands", "menu"),
+        ("ساخت استیکر", "sticker_commands", "menu"),
+        ("دانلود اینستا", "insta_commands", "menu"),
+        ("دانلود یوتیوب", "youtube_commands", "menu"),
+        ("دانلود با کیفیت", "youtube_commands", "menu"),
+        ("ویدیو مسیج / گیف", "video_tools_commands", "menu"),
+        ("محتوا", "content_edit_commands", "menu"),
+        ("لایو و پخش ویس‌چت", "live_commands", "menu"),
+    ]),
+    ("گروه و چنل", "grp", [
+        ("تگ گروهی", "tag_commands", "menu"),
+        ("آمار کاربر", "stats_commands", "menu"),
+        ("رصد کاربر", "rasad_commands", "menu"),
+        ("منیجر گروه", "groupmgr_commands", "menu"),
+        ("سندر گروه", "sender_commands", "menu"),
+        ("چنل ها و گروه های من", "mychats_commands", "menu"),
+    ]),
+    ("سلف", "self", [
+        ("دستور زبانی سلف", "selfnl_commands", "menu"),
+        ("فیلتر کلمات", "filter_words_commands", "menu"),
+        ("ایموجی پریمیوم چنل", "premium_channel_guide", "menu"),
+    ]),
+]
+
+SECTION_MAP = {s[1]: s for s in SECTIONS}
+
+
+def submenu_def(owner_id: int, key: str) -> Dict:
+    d = {"title": key, "text": f"بخش {key}", "buttons": [[("بازگشت", f"cmds_back:{owner_id}")]]}
+    defs = {
+        "user_mute": {"title":"سکوت کاربران","text":"سکوت کاربران\n\nهر کاربری که سکوت بشه، نمی‌تونه در پیوی بهت پیام بده (پیام‌هاش حذف میشه).\n\nبرای سکوت کردن روی پیام کاربر ریپلای کن و بزن: سکوت\nبرای حذف از سکوت: حذف سکوت","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "lock_pv_commands": {"title":"قفل پیوی","text":f"قفل پیوی\n\nوضعیت قفل کامل: {on_off_fa(owner_id,'pv_lock_all')}\n\nاگه «قفل کامل» فعال باشه، هر کسی که پیام بده بلاک/محدود میشه (بسته به تنظیم).","buttons":[[(f"قفل کامل: {on_off_label(owner_id,'pv_lock_all')}",f"toggle:pv_lock_all:{owner_id}")],[(f"حذف پیام هنگام قفل: {on_off_label(owner_id,'pv_lock_delete')}",f"toggle:pv_lock_delete:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "auto_seen_commands": {"title":"سین خودکار","text":("سین خودکار\n\nپیام‌های دریافتی شما به صورت خودکار سین می‌شوند. برای هر جا می‌توانی جداگانه روشن یا خاموشش کنی.\n\nوضعیت فعلی:\n"+f"چنل‌ها: {on_off_fa(owner_id,'seen_ch')}\n"+f"گروه‌ها: {on_off_fa(owner_id,'seen_gr')}\n"+f"پیوی‌ها: {on_off_fa(owner_id,'seen_pv')}\n"+f"ربات‌ها: {on_off_fa(owner_id,'seen_bot')}"),"buttons":[[(f"سین چنل‌ها: {on_off_label(owner_id,'seen_ch')}",f"toggle:seen_ch:{owner_id}"),(f"سین گروه‌ها: {on_off_label(owner_id,'seen_gr')}",f"toggle:seen_gr:{owner_id}")],[(f"سین پیوی‌ها: {on_off_label(owner_id,'seen_pv')}",f"toggle:seen_pv:{owner_id}"),(f"سین ربات‌ها: {on_off_label(owner_id,'seen_bot')}",f"toggle:seen_bot:{owner_id}")],[("روشن کردن همه",f"seen_all:on:{owner_id}"),("خاموش کردن همه",f"seen_all:off:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "save_message_commands": {"title":"ذخیره پیام","text":("ذخیره پیام\n\nپیام‌هایی که در پیوی پاک/ادیت می‌شوند را ذخیره کن.\n\n"+f"ذخیره پیام پاک‌شده: {on_off_fa(owner_id,'save_del')}\n"+f"ذخیره پیام ادیت‌شده: {on_off_fa(owner_id,'save_edit')}\n"+f"ذخیره مدیا: {on_off_fa(owner_id,'save_media')}"),"buttons":[[(f"پیام پاک‌شده: {on_off_label(owner_id,'save_del')}",f"toggle:save_del:{owner_id}")],[(f"پیام ادیت‌شده: {on_off_label(owner_id,'save_edit')}",f"toggle:save_edit:{owner_id}")],[(f"ذخیره مدیا: {on_off_label(owner_id,'save_media')}",f"toggle:save_media:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "clear_commands": {"title":"پاکسازی","text":"پاکسازی\n\nتاریخچه چت پیوی رو به‌صورت کامل پاک کن.\nدر پیوی موردنظر بزن: پاکسازی","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "online_commands": {"title":"همیشه آنلاین","text":f"همیشه آنلاین\n\nوضعیت: {on_off_fa(owner_id,'always_online')}\n\nوقتی روشن باشه اکانت همیشه آنلاین می‌مونه.","buttons":[[(f"همیشه آنلاین: {on_off_label(owner_id,'always_online')}",f"toggle:always_online:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "block_commands": {"title":"بلاک","text":"بلاک\n\nبرای بلاک کردن کاربر روی پیامش ریپلای کن و بزن: بلاک\nبرای آنبلاک: آنبلاک","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "enemy_commands": {"title":"دشمنان","text":"دشمنان\n\nریپلای + «دشمن» برای افزودن.\nریپلای + «حذف دشمن» برای حذف.\n«لیست دشمن» برای نمایش لیست.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "friend_commands": {"title":"دوستان","text":"دوستان\n\nریپلای + «دوست» برای افزودن.\nریپلای + «حذف دوست» برای حذف.\n«لیست دوست» برای نمایش لیست.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "typing_commands": {"title":"تایپینگ","text":f"تایپینگ\n\nوضعیت: {on_off_fa(owner_id,'typing_action')}\n\nنمایش وضعیت «در حال تایپ...» در چت‌ها.","buttons":[[(f"تایپینگ: {on_off_label(owner_id,'typing_action')}",f"toggle:typing_action:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "antilogin_commands": {"title":"آنتی لاگین","text":f"آنتی لاگین\n\nوضعیت: {on_off_fa(owner_id,'anti_login')}\n\nهشدار هنگام ورود نشست جدید به اکانت.","buttons":[[(f"آنتی لاگین: {on_off_label(owner_id,'anti_login')}",f"toggle:anti_login:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "copyprofile_commands": {"title":"کپی پروفایل","text":"کپی پروفایل\n\nروی پیام کاربر ریپلای کن و بزن: کپی پروفایل\nبرای برگشت: ریست پروفایل","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "name_clock_commands": {"title":"ساعت اسم","text":f"ساعت اسم\n\nوضعیت: {on_off_fa(owner_id,'name_clock')}\n\nنمایش ساعت کنار اسم پروفایل.","buttons":[[(f"ساعت اسم: {on_off_label(owner_id,'name_clock')}",f"toggle:name_clock:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "bio_clock_commands": {"title":"ساعت بیو","text":f"ساعت بیو\n\nوضعیت: {on_off_fa(owner_id,'bio_clock')}\n\nنمایش ساعت در بیوگرافی.","buttons":[[(f"ساعت بیو: {on_off_label(owner_id,'bio_clock')}",f"toggle:bio_clock:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "set_name_commands": {"title":"ست اسم","text":"ست اسم\n\nبرای تغییر اسم:\nاسم <متن جدید>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "set_bio_commands": {"title":"ست بیو","text":"ست بیو\n\nبرای تغییر بیو:\nبیو <متن جدید>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "force_join_commands": {"title":"عضویت اجباری پیوی","text":f"عضویت اجباری پیوی\n\nوضعیت: {on_off_fa(owner_id,'force_join')}\n\nکاربر قبل از چت باید در کانال/گروه مشخص عضو شود.","buttons":[[(f"عضویت اجباری: {on_off_label(owner_id,'force_join')}",f"toggle:force_join:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "premium_emoji_commands": {"title":"ایموجی پریمیوم","text":f"ایموجی پریمیوم\n\nوضعیت: {on_off_fa(owner_id,'premium_emoji')}","buttons":[[(f"ایموجی پریمیوم: {on_off_label(owner_id,'premium_emoji')}",f"toggle:premium_emoji:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "snoop_list": {"title":"فضولها","text":"فضولها\n\nلیست کاربرانی که پروفایل/آنلاین شما را چک کرده‌اند (در صورت فعال بودن رصد).","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "miogame_commands": {"title":"بازی میوبات","text":"بازی میوبات\n\nدستورات مربوط به بازی میو در این بخش قرار می‌گیرد.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "auto_mew_commands": {"title":"میو خودکار","text":f"میو خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_mew')}","buttons":[[(f"میو خودکار: {on_off_label(owner_id,'auto_mew')}",f"toggle:auto_mew:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "auto_pishi_commands": {"title":"پیشی خودکار","text":f"پیشی خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_pishi')}","buttons":[[(f"پیشی خودکار: {on_off_label(owner_id,'auto_pishi')}",f"toggle:auto_pishi:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "auto_fish_commands": {"title":"ماهیگیری خودکار","text":f"ماهیگیری خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_fish')}","buttons":[[(f"ماهیگیری خودکار: {on_off_label(owner_id,'auto_fish')}",f"toggle:auto_fish:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "auto_reply_commands": {"title":"منشی خودکار","text":f"منشی خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_reply')}\n\nپاسخ خودکار به پیام‌های پیوی.","buttons":[[(f"منشی خودکار: {on_off_label(owner_id,'auto_reply')}",f"toggle:auto_reply:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "secretary_commands": {"title":"منشی حرفه‌ای","text":f"منشی حرفه‌ای\n\nوضعیت: {on_off_fa(owner_id,'secretary')}","buttons":[[(f"منشی حرفه‌ای: {on_off_label(owner_id,'secretary')}",f"toggle:secretary:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "keyword_reply_commands": {"title":"پاسخ خودکار","text":"پاسخ خودکار (کلمه‌کلیدی)\n\nافزودن: پاسخ <کلمه> | <متن>\nحذف: حذف پاسخ <کلمه>\nلیست: لیست پاسخ","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "tabchi_commands": {"title":"تبچی خودکار","text":f"تبچی خودکار\n\nوضعیت: {on_off_fa(owner_id,'tabchi')}","buttons":[[(f"تبچی: {on_off_label(owner_id,'tabchi')}",f"toggle:tabchi:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "banner_commands": {"title":"بنر خودکار","text":f"بنر خودکار\n\nوضعیت: {on_off_fa(owner_id,'banner')}","buttons":[[(f"بنر خودکار: {on_off_label(owner_id,'banner')}",f"toggle:banner:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "custom_auto_commands": {"title":"خودکار دلخواه","text":"خودکار دلخواه\n\nتنظیم پیام/اکشن خودکار سفارشی.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "first_comment_commands": {"title":"کامنت اول","text":f"کامنت اول\n\nوضعیت: {on_off_fa(owner_id,'first_comment')}","buttons":[[(f"کامنت اول: {on_off_label(owner_id,'first_comment')}",f"toggle:first_comment:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "reaction_commands": {"title":"ریکت خودکار","text":f"ریکت خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_reaction')}","buttons":[[(f"ریکت خودکار: {on_off_label(owner_id,'auto_reaction')}",f"toggle:auto_reaction:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "calculator_commands": {"title":"ماشین حساب","text":"ماشین حساب\n\nاستفاده:\nحساب 2+2*5","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "voice_convert": {"title":"تبدیل متن به ویس","text":"تبدیل متن به ویس\n\nریپلای روی متن و بزن: ویس","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "font_commands": {"title":"فونت پیام","text":f"فونت پیام\n\nوضعیت: {on_off_fa(owner_id,'font_mode')}\n\nفونت‌های تزئینی برای پیام‌ها.","buttons":[[(f"فونت پیام: {on_off_label(owner_id,'font_mode')}",f"toggle:font_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "spam_commands": {"title":"اسپم","text":"اسپم\n\nاسپم <تعداد> | <متن>\n(با مسئولیت خودتان)","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "weather_commands": {"title":"آب و هوا","text":"آب و هوا\n\nاستفاده: هوا <نام شهر>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "currency_commands": {"title":"نرخ ارز","text":"نرخ ارز\n\nاستفاده: ارز","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "info_commands": {"title":"اطلاعات کاربر","text":"اطلاعات کاربر\n\nریپلای روی کاربر و بزن: اطلاعات","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "ip_commands": {"title":"آی‌پی","text":"آی‌پی\n\nاستفاده: ip <address>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "fakemail_commands": {"title":"ایمیل فیک","text":"ایمیل فیک\n\nاستفاده: ایمیل فیک","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "shorten_commands": {"title":"کوتاه کردن لینک","text":"کوتاه کردن لینک\n\nاستفاده: کوتاه <link>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "qrcode_commands": {"title":"ساخت QR","text":"ساخت QR\n\nاستفاده: qr <متن/لینک>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "backup_commands": {"title":"بکاپ چت","text":"بکاپ چت\n\nگرفتن خروجی از پیام‌های چت.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "location_commands": {"title":"لوکیشن فیک","text":"لوکیشن فیک\n\nارسال لوکیشن دلخواه.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "tools2_commands": {"title":"ابزارها ۲","text":"لینک‌یاب / گوگل و دیجی‌کالا\n\nجستجو و ابزارهای کمکی.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "media2_commands": {"title":"رسانه ۲","text":"شزام و ویس به متن\n\nتشخیص موزیک و تبدیل ویس به متن.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "games_commands": {"title":"تقلب","text":"تقلب\n\nدستورات بازی/تفریح.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "ai_commands": {"title":"هوش مصنوعی","text":f"هوش مصنوعی\n\nوضعیت: {on_off_fa(owner_id,'ai_mode')}\n\nپرسش: ai <سوال>","buttons":[[(f"هوش مصنوعی: {on_off_label(owner_id,'ai_mode')}",f"toggle:ai_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "image_gen_commands": {"title":"تولید تصویر","text":"تولید تصویر\n\nاستفاده: imagine <prompt>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "translate_commands": {"title":"ترجمه پیام","text":"ترجمه پیام\n\nریپلای + ترجمه","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "ocr_commands": {"title":"متن‌خوانی عکس","text":"متن‌خوانی عکس (OCR)\n\nریپلای روی عکس + ocr","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "song_commands": {"title":"سرچ آهنگ","text":"سرچ آهنگ\n\nآهنگ <نام>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "sticker_commands": {"title":"ساخت استیکر","text":"ساخت استیکر\n\nریپلای روی عکس/ویدیو + استیکر","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "insta_commands": {"title":"دانلود اینستا","text":"دانلود اینستا\n\nارسال لینک اینستاگرام.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "youtube_commands": {"title":"دانلود یوتیوب","text":"دانلود یوتیوب\n\nیوتیوب <لینک>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "video_tools_commands": {"title":"ویدیو مسیج / گیف","text":"ویدیو مسیج / گیف\n\nتبدیل ویدیو به ویدیو مسیج یا گیف.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "content_edit_commands": {"title":"محتوا","text":"محتوا\n\nویرایش محتوا/کپشن و ابزارهای رسانه.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "live_commands": {"title":"لایو و پخش ویس‌چت","text":"لایو و پخش ویس‌چت\n\nمدیریت پخش در ویس‌چت.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "tag_commands": {"title":"تگ گروهی","text":"تگ گروهی\n\nتگ <متن>\nتوقف تگ","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "stats_commands": {"title":"آمار کاربر","text":"آمار کاربر\n\nنمایش آمار فعالیت در گروه.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "rasad_commands": {"title":"رصد کاربر","text":"رصد کاربر\n\nریپلای + رصد","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "groupmgr_commands": {"title":"منیجر گروه","text":"منیجر گروه\n\nابزارهای مدیریت گروه.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "sender_commands": {"title":"سندر گروه","text":"سندر گروه\n\nارسال همگانی/فوروارد به چت‌ها.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "mychats_commands": {"title":"چنل ها و گروه های من","text":"چنل‌ها و گروه‌های من\n\nنمایش لیست چت‌ها.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "selfnl_commands": {"title":"دستور زبانی سلف","text":f"دستور زبانی سلف\n\nوضعیت: {on_off_fa(owner_id,'nl_commands')}","buttons":[[(f"دستور زبانی: {on_off_label(owner_id,'nl_commands')}",f"toggle:nl_commands:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "filter_words_commands": {"title":"فیلتر کلمات","text":"فیلتر کلمات\n\nفیلتر <کلمه>\nحذف فیلتر <کلمه>\nلیست فیلتر","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "premium_channel_guide": {"title":"ایموجی پریمیوم چنل","text":"ایموجی پریمیوم چنل\n\nراهنمای فعال‌سازی ایموجی پریمیوم در چنل.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+    }
+    return defs.get(key, d)
+
+
+def build_main_panel(owner_id: int, msg_key: str) -> Tuple[str, InlineKeyboardMarkup]:
+    text = PANEL_TITLE
+    exp = expanded_state.get(msg_key, set())
+    kb = InlineKeyboardBuilder()
+    for title, key, items in SECTIONS:
+        is_exp = key in exp
+        arrow = "▴" if is_exp else "▾"
+        kb.button(text=f"{title} {arrow}", callback_data=f"sec_toggle:{owner_id}:{key}")
+        kb.adjust(1)
+        if is_exp:
+            row_btns = []
+            for label, cb_key, kind in items:
+                kb.button(text=label, callback_data=f"{cb_key}:{owner_id}")
+                row_btns.append(1)
+            # adjust: the section header already added as 1; we need to add 2-per-row for items
+            # easier to rebuild with adjust later
+    # rebuild properly
+    kb = InlineKeyboardBuilder()
+    for title, key, items in SECTIONS:
+        is_exp = key in exp
+        arrow = "▴" if is_exp else "▾"
+        kb.row(InlineKeyboardButton(text=f"{title} {arrow}", callback_data=f"sec_toggle:{owner_id}:{key}"))
+        if is_exp:
+            buf = []
+            for label, cb_key, kind in items:
+                buf.append(InlineKeyboardButton(text=label, callback_data=f"{cb_key}:{owner_id}"))
+                if len(buf) == 2:
+                    kb.row(*buf)
+                    buf = []
+            if buf:
+                kb.row(*buf)
+    kb.row(
+        InlineKeyboardButton(text="حساب کاربری", callback_data=f"account_info:{owner_id}"),
+        InlineKeyboardButton(text="ورود به سلف ساز", url="https://t.me/Self1vex_bot"),
+    )
+    kb.row(InlineKeyboardButton(text="✕ بستن پنل", callback_data=f"close_panel:{owner_id}"))
+    return text, kb.as_markup()
+
+
+def build_submenu(owner_id: int, key: str) -> Tuple[str, InlineKeyboardMarkup]:
+    d = submenu_def(owner_id, key)
+    kb = InlineKeyboardBuilder()
+    for row in d["buttons"]:
+        btns = []
+        for (label, data) in row:
+            btns.append(InlineKeyboardButton(text=label, callback_data=data))
+        kb.row(*btns)
+    return d["text"], kb.as_markup()
+
+
+def build_account_info(owner_id: int) -> Tuple[str, InlineKeyboardMarkup]:
+    text = (
+        "حساب کاربری\n\n"
+        f"آیدی عددی: {owner_id}\n"
+        f"نام برند: {BRAND_NAME}\n"
+        f"وضعیت سلف: فعال\n"
+    )
+    kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(text="بازگشت", callback_data=f"cmds_back:{owner_id}"))
+    return text, kb.as_markup()
+
+
+def find_menu_for_toggle(setting: str) -> Optional[str]:
+    mapping = {
+        "pv_lock_all":"lock_pv_commands","pv_lock_delete":"lock_pv_commands",
+        "seen_ch":"auto_seen_commands","seen_gr":"auto_seen_commands","seen_pv":"auto_seen_commands","seen_bot":"auto_seen_commands",
+        "save_del":"save_message_commands","save_edit":"save_message_commands","save_media":"save_message_commands",
+        "always_online":"online_commands","typing_action":"typing_commands","anti_login":"antilogin_commands",
+        "name_clock":"name_clock_commands","bio_clock":"bio_clock_commands","force_join":"force_join_commands","premium_emoji":"premium_emoji_commands",
+        "auto_mew":"auto_mew_commands","auto_pishi":"auto_pishi_commands","auto_fish":"auto_fish_commands",
+        "auto_reply":"auto_reply_commands","secretary":"secretary_commands","tabchi":"tabchi_commands","banner":"banner_commands",
+        "first_comment":"first_comment_commands","auto_reaction":"reaction_commands","font_mode":"font_commands","ai_mode":"ai_commands","nl_commands":"selfnl_commands",
+    }
+    return mapping.get(setting)
+
+
+# ---------- PANEL (inline + callbacks) ----------
+import os as _os
+from aiogram.types import InlineQuery, InlineQueryResultArticle, InputTextMessageContent, InlineQueryResultPhoto, InlineQueryResultCachedPhoto
+
+
+# cache uploaded panel photo file_id
+_panel_photo_cache = {"file_id": None}
+
+
+@router.inline_query()
+async def inline_panel(query: InlineQuery):
+    owner_id = query.from_user.id
+    msg_key = f"inline:{owner_id}"
+    expanded_state.setdefault(msg_key, set())
+    text, markup = build_main_panel(owner_id, msg_key)
+
+    results = []
+    # 1) Public URL (best for inline photo)
+    panel_url = PANEL_IMAGE_URL
+    if panel_url:
+        results.append(
+            InlineQueryResultPhoto(
+                id="king_panel",
+                photo_url=panel_url,
+                thumbnail_url=panel_url,
+                title=PANEL_TITLE,
+                description="پنل KING",
+                caption=text,
+                reply_markup=markup,
+            )
+        )
+        await query.answer(results, cache_time=1, is_personal=True)
+        return
+
+    # 2) Cached file_id
+    if _panel_photo_cache.get("file_id"):
+        results.append(
+            InlineQueryResultCachedPhoto(
+                id="king_panel_cached",
+                photo_file_id=_panel_photo_cache["file_id"],
+                title=PANEL_TITLE,
+                description="پنل KING",
+                caption=text,
+                reply_markup=markup,
+            )
+        )
+        await query.answer(results, cache_time=1, is_personal=True)
+        return
+
+    # 3) Fallback: text article (buttons work, no photo)
+    # To get photo in inline mode set PANEL_IMAGE_URL in .env
+    results.append(
+        InlineQueryResultArticle(
+            id="king_panel_text",
+            title=PANEL_TITLE,
+            description="باز کردن پنل KING (برای عکس، PANEL_IMAGE_URL را تنظیم کنید)",
+            input_message_content=InputTextMessageContent(message_text=text),
+            reply_markup=markup,
+        )
+    )
+    await query.answer(results, cache_time=1, is_personal=True)
+
+
+@router.callback_query(F.data.startswith("sec_toggle:"))
+async def cb_sec_toggle(call: CallbackQuery):
+    try:
+        _, uid_s, section = call.data.split(":", 2)
+        owner_id = int(uid_s)
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", alert=True)
+        return
+    msg_key = call.inline_message_id or (str(call.message.message_id) if call.message else str(call.from_user.id))
+    st = expanded_state.setdefault(msg_key, set())
+    if section in st:
+        st.remove(section)
+        await call.answer("بخش بسته شد")
+    else:
+        st.add(section)
+        sec_name = SECTION_MAP.get(section, (section,))[0]
+        await call.answer(f"بخش {sec_name} باز شد")
+    text, markup = build_main_panel(owner_id, msg_key)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("cmds_back:"))
+async def cb_cmds_back(call: CallbackQuery):
+    uid_s = call.data.split(":", 1)[1]
+    owner_id = int(uid_s)
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", alert=True)
+        return
+    msg_key = call.inline_message_id or (str(call.message.message_id) if call.message else str(call.from_user.id))
+    expanded_state.setdefault(msg_key, set())
+    text, markup = build_main_panel(owner_id, msg_key)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer("برگشتی به پنل اصلی")
+
+
+@router.callback_query(F.data.startswith("close_panel:"))
+async def cb_close_panel(call: CallbackQuery):
+    uid_s = call.data.split(":", 1)[1]
+    owner_id = int(uid_s)
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", alert=True)
+        return
+    await call.answer("پنل بسته شد")
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text("پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+        else:
+            await call.message.delete()
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("account_info:"))
+async def cb_account_info_panel(call: CallbackQuery):
+    uid_s = call.data.split(":", 1)[1]
+    owner_id = int(uid_s)
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", alert=True)
+        return
+    text, markup = build_account_info(owner_id)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("toggle:"))
+async def cb_toggle(call: CallbackQuery):
+    try:
+        _, setting, uid_s = call.data.split(":", 2)
+        owner_id = int(uid_s)
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", alert=True)
+        return
+    new_state = db.toggle_setting(owner_id, setting)
+    await call.answer("روشن شد" if new_state else "خاموش شد")
+    menu_key = find_menu_for_toggle(setting)
+    if menu_key:
+        text, markup = build_submenu(owner_id, menu_key)
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+            else:
+                await call.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
+
+
+@router.callback_query(F.data.startswith("seen_all:"))
+async def cb_seen_all_panel(call: CallbackQuery):
+    try:
+        _, mode, uid_s = call.data.split(":", 2)
+        owner_id = int(uid_s)
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", alert=True)
+        return
+    val = "on" if mode == "on" else "off"
+    for k in ("seen_ch", "seen_gr", "seen_pv", "seen_bot"):
+        db.set_setting(owner_id, k, val)
+    await call.answer("همه روشن شد" if val == "on" else "همه خاموش شد")
+    text, markup = build_submenu(owner_id, "auto_seen_commands")
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.regexp(r"^[a-z0-9_]+:\d+$"))
+async def cb_submenu_open(call: CallbackQuery):
+    data = call.data
+    if data.startswith(("sec_toggle:", "cmds_back:", "close_panel:", "account_info:", "toggle:", "seen_all:")):
+        return
+    try:
+        menu_key, uid_s = data.rsplit(":", 1)
+        owner_id = int(uid_s)
+    except Exception:
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", alert=True)
+        return
+    known = {cb_key for _, _, items in SECTIONS for _, cb_key, _ in items}
+    if menu_key not in known:
+        return
+    text, markup = build_submenu(owner_id, menu_key)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    title = submenu_def(owner_id, menu_key).get("title", menu_key)
+    await call.answer(f"رفتی به بخش {title}")
+
+@router.message(Command("set_panel_photo"))
+async def cmd_set_panel_photo(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+    photo = None
+    if message.reply_to_message and message.reply_to_message.photo:
+        photo = message.reply_to_message.photo[-1].file_id
+    elif message.photo:
+        photo = message.photo[-1].file_id
+    if not photo:
+        await message.answer("روی یک عکس ریپلای کن و بزن /set_panel_photo")
+        return
+    _panel_photo_cache["file_id"] = photo
+    await message.answer("✅ عکس پنل برای حالت inline ذخیره شد.")
+
+
+@router.message()
+async def fallback(message: Message, state: FSMContext):
+    current = await state.get_state()
+    if current:
+        await message.answer("لطفاً ورودی خواسته‌شده را ارسال کنید یا /cancel بزنید.")
+        return
+    return
+
+
+# ---------- main ----------
+def build_bot_and_dp():
+    if not BOT_TOKEN or BOT_TOKEN == "PUT_YOUR_BOT_TOKEN_HERE":
+        raise SystemExit("BOT_TOKEN is not set. Put your token in config.py or BOT_TOKEN env var.")
+    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(router)
+    return bot, dp
+
+
+async def run_bot(manager_instance=None):
+    global manager
+    if manager_instance is not None:
+        manager = manager_instance
+    bot, dp = build_bot_and_dp()
+    await bot.delete_webhook(drop_pending_updates=True)
+    log.info("KING bot started")
+    await dp.start_polling(bot)
+
+
+async def main():
+    await run_bot(None)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

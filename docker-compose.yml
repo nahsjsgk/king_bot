@@ -1,0 +1,33 @@
+services:
+  bot:
+    build: .
+    container_name: king-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - DB_PATH=/data/king.db
+    volumes:
+      - king_data:/data
+    command: ["python", "main.py"]
+
+  # Optional: selfbot (userbot) service
+  # Enable this only after you have a valid Telegram session file.
+  # Place the session file in ./sessions and set SESSION_NAME=/data/sessions/king_self
+  selfbot:
+    build: .
+    container_name: king-selfbot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - DB_PATH=/data/king.db
+      - SESSION_NAME=/data/sessions/king_self
+    volumes:
+      - king_data:/data
+    command: ["python", "selfbot.py"]
+    profiles:
+      - selfbot
+
+volumes:
+  king_data:
