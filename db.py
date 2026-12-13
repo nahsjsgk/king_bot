@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import threading
 import time
@@ -13,6 +14,9 @@ def now_ts() -> int:
 class Database:
     def __init__(self, path: str = DB_PATH):
         self.path = path
+        db_dir = os.path.dirname(self.path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
         self._lock = threading.Lock()
         self._con = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
         self._con.row_factory = sqlite3.Row
