@@ -143,21 +143,8 @@ class UserbotInstance:
 
                 # Time/clock on bio
                 if self.db.is_on(uid, "bio_clock"):
-                    base_bio = (self.db.get_setting(uid, "base_bio", "") or None)
-                    if not base_bio:
-                        try:
-                            me_full = await self.client.get_me()
-                            current_bio = getattr(me_full, 'about', None) or ""
-                        except Exception:
-                            current_bio = ""
-                        base_bio = re.sub(r'\s*[|•-]?\s*⏰?\s*\d{1,2}:\d{2}(:\d{2})?\s*(Iran)?\s*$', '', current_bio).strip()
-                        base_bio = re.sub(r'\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*$', '', base_bio).strip()
-                        # store even empty marker as special? no, store empty string meaning no base
-                        self.db.set_setting(uid, "base_bio", base_bio)
-                    if base_bio:
-                        bio = f"{base_bio} | {tstr}"
-                    else:
-                        bio = f"⏰ {tstr} Iran"
+                    # bio clock: only plain Iran time (no emoji/extra words)
+                    bio = tstr
                     if bio != self._last_bio_applied:
                         try:
                             await self.client(UpdateProfileRequest(about=bio[:70]))

@@ -52,17 +52,17 @@ pending_logins = {}
 # ---------- main menu (KING) ----------
 def main_menu(self_expiry_text: str = "—") -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text=" مدیریت سلف", callback_data="self_panel")
-    kb.button(text=f"انقضا: {self_expiry_text}", callback_data="noop")
-    kb.button(text="زیرمجموعه", callback_data="invite")
-    kb.button(text=" سلف بات چیست؟", callback_data="self_what_is_main")
-    kb.button(text=" حساب کاربری", callback_data="account")
+    kb.button(text=" مدیریت سلف", callback_data="self_panel", style="success")
+    kb.button(text=f"انقضا: {self_expiry_text}", callback_data="noop", style="primary")
+    kb.button(text="زیرمجموعه", callback_data="invite", style="primary")
+    kb.button(text=" سلف بات چیست؟", callback_data="self_what_is_main", style="primary")
+    kb.button(text=" حساب کاربری", callback_data="account", style="primary")
 
     # Channel: soon or real link
     if CHANNEL_URL:
         kb.button(text=f" {CHANNEL_TITLE}", url=CHANNEL_URL)
     else:
-        kb.button(text=f" {CHANNEL_TITLE} (بزودی)", callback_data="channel_soon")
+        kb.button(text=f" {CHANNEL_TITLE} (بزودی)", callback_data="channel_soon", style="danger")
 
     # layout: 1,1,2,1,1
     kb.adjust(1, 1, 2, 1, 1)
@@ -72,16 +72,16 @@ def main_menu(self_expiry_text: str = "—") -> InlineKeyboardMarkup:
 # ---------- self panel ----------
 def self_panel_inactive() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="فعالسازی سلف", callback_data="self_activate_new")
-    kb.button(text="بازگشت", callback_data="back")
+    kb.button(text="فعالسازی سلف", callback_data="self_activate_new", style="success")
+    kb.button(text="بازگشت", callback_data="back", style="danger")
     kb.adjust(1)
     return kb.as_markup()
 
 
 def self_panel_active() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="وضعیت سلف", callback_data="self_status")
-    kb.button(text="حذف / قطع سلف", callback_data="self_deactivate")
+    kb.button(text="وضعیت سلف", callback_data="self_status", style="primary")
+    kb.button(text="حذف / قطع سلف", callback_data="self_deactivate", style="danger")
     kb.button(text="بازگشت", callback_data="back")
     kb.adjust(1)
     return kb.as_markup()
@@ -89,8 +89,8 @@ def self_panel_active() -> InlineKeyboardMarkup:
 
 def self_activate_confirm() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="ارسال شماره", callback_data="self_send_phone")
-    kb.button(text="بازگشت", callback_data="self_panel")
+    kb.button(text="ارسال شماره", callback_data="self_send_phone", style="success")
+    kb.button(text="بازگشت", callback_data="self_panel", style="danger")
     kb.adjust(1)
     return kb.as_markup()
 
@@ -104,7 +104,7 @@ def account_kb(name: str, user_id: int, referrals: int) -> InlineKeyboardMarkup:
     kb.button(text="آیدی عددی", callback_data="noop")
     kb.button(text=str(referrals), callback_data="noop")
     kb.button(text="تعداد رفرال", callback_data="noop")
-    kb.button(text="بازگشت", callback_data="account_back")
+    kb.button(text="بازگشت", callback_data="account_back", style="danger")
     kb.adjust(2, 2, 2, 1)
     return kb.as_markup()
 
@@ -851,21 +851,36 @@ def build_main_panel(owner_id: int, msg_key: str) -> Tuple[str, InlineKeyboardMa
     for title, key, items in SECTIONS:
         is_exp = key in exp
         arrow = "▴" if is_exp else "▾"
-        kb.row(InlineKeyboardButton(text=f"{title} {arrow}", callback_data=f"sec_toggle:{owner_id}:{key}"))
+        kb.row(InlineKeyboardButton(text=f"{title} {arrow}", callback_data=f"sec_toggle:{owner_id}:{key}", style="primary"))
         if is_exp:
             buf = []
             for label, cb_key, kind in items:
-                buf.append(InlineKeyboardButton(text=label, callback_data=f"{cb_key}:{owner_id}"))
+                buf.append(InlineKeyboardButton(text=label, callback_data=f"{cb_key}:{owner_id}", style="success"))
                 if len(buf) == 2:
                     kb.row(*buf)
                     buf = []
             if buf:
                 kb.row(*buf)
     kb.row(
-        InlineKeyboardButton(text="حساب کاربری", callback_data=f"account_info:{owner_id}"),
+        InlineKeyboardButton(text="حساب کاربری", callback_data=f"account_info:{owner_id}", style="primary"),
     )
-    kb.row(InlineKeyboardButton(text="✕ بستن پنل", callback_data=f"close_panel:{owner_id}"))
+    kb.row(InlineKeyboardButton(text="✕ بستن پنل", callback_data=f"close_panel:{owner_id}", style="danger"))
     return text, kb.as_markup()
+
+
+def _btn_style(label: str, data: str) -> str:
+    if "بازگشت" in label or "بستن" in label:
+        return "danger"
+    if "خاموش کردن همه" in label:
+        return "danger"
+    if "روشن کردن همه" in label:
+        return "success"
+    if data.startswith("toggle:") or data.startswith("seen_all:"):
+        if "✓ ᴏɴ" in label or "روشن" in label:
+            return "success"
+        if "✗ ᴏꜰꜰ" in label or "خاموش" in label:
+            return "primary"
+    return "primary"
 
 
 def build_submenu(owner_id: int, key: str) -> Tuple[str, InlineKeyboardMarkup]:
@@ -874,7 +889,7 @@ def build_submenu(owner_id: int, key: str) -> Tuple[str, InlineKeyboardMarkup]:
     for row in d["buttons"]:
         btns = []
         for (label, data) in row:
-            btns.append(InlineKeyboardButton(text=label, callback_data=data))
+            btns.append(InlineKeyboardButton(text=label, callback_data=data, style=_btn_style(label, data)))
         kb.row(*btns)
     return d["text"], kb.as_markup()
 
@@ -887,7 +902,7 @@ def build_account_info(owner_id: int) -> Tuple[str, InlineKeyboardMarkup]:
         f"وضعیت سلف: فعال\n"
     )
     kb = InlineKeyboardBuilder()
-    kb.row(InlineKeyboardButton(text="بازگشت", callback_data=f"cmds_back:{owner_id}"))
+    kb.row(InlineKeyboardButton(text="بازگشت", callback_data=f"cmds_back:{owner_id}", style="danger"))
     return text, kb.as_markup()
 
 
