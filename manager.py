@@ -106,14 +106,14 @@ class UserbotInstance:
                 tstr = now.strftime("%H:%M")
 
                 # Auto online
-                if self.db.is_on(uid, "auto_online"):
+                if self.db.is_on(uid, "always_online"):
                     try:
                         await self.client(UpdateStatusRequest(offline=False))
                     except Exception:
                         pass
 
                 # Time/clock on name
-                if self.db.is_on(uid, "time_name"):
+                if self.db.is_on(uid, "name_clock"):
                     base = (self.db.get_setting(uid, "base_name", "") or None) or (getattr(self.me, 'first_name', None) or "KING")
                     name = f"{base} | {tstr}"
                     if self.db.is_on(uid, "bold_name"):
@@ -125,21 +125,21 @@ class UserbotInstance:
                             await self.client(UpdateProfileRequest(first_name=name[:64]))
                             self._last_name_applied = name
                         except Exception as e:
-                            log.debug("time_name update failed: %s", e)
+                            log.debug("name_clock update failed: %s", e)
 
                 # Time/clock on bio
-                if self.db.is_on(uid, "clock_bio") or self.db.is_on(uid, "time_bio"):
+                if self.db.is_on(uid, "bio_clock"):
                     base_bio = (self.db.get_setting(uid, "base_bio", "") or None) or ""
                     if base_bio:
                         bio = f"{base_bio} | {tstr}"
                     else:
-                        bio = f"⏰ {tstr} (Iran)"
+                        bio = f"⏰ {tstr} Iran"
                     if bio != self._last_bio_applied:
                         try:
                             await self.client(UpdateProfileRequest(about=bio[:70]))
                             self._last_bio_applied = bio
                         except Exception as e:
-                            log.debug("time_bio update failed: %s", e)
+                            log.debug("bio_clock update failed: %s", e)
 
             except asyncio.CancelledError:
                 return
@@ -156,13 +156,31 @@ class UserbotInstance:
         async def auto_seen_handler(event):
             try:
                 uid = self.user_id
-                if self.db.is_on(uid, "auto_seen"):
+                # Determine chat type for seen
+                is_private = event.is_private
+                is_group = event.is_group
+                is_channel = event.is_channel and not event.is_group
+                sender = await event.get_sender() if is_private else None
+                is_bot = bool(getattr(sender, 'bot', False)) if sender else False
+
+                do_seen = False
+                if is_private and is_bot and self.db.is_on(uid, "seen_bot"):
+                    do_seen = True
+                elif is_private and not is_bot and self.db.is_on(uid, "seen_pv"):
+                    do_seen = True
+                elif is_group and self.db.is_on(uid, "seen_gr"):
+                    do_seen = True
+                elif is_channel and self.db.is_on(uid, "seen_ch"):
+                    do_seen = True
+
+                if do_seen:
                     try:
                         await event.client.send_read_acknowledge(event.chat_id, max_id=event.id)
                     except Exception:
                         pass
+
                 # Typing mode
-                if self.db.is_on(uid, "typing_mode"):
+                if self.db.is_on(uid, "typing_action") and (is_private or is_group):
                     try:
                         async with event.client.action(event.chat_id, 'typing'):
                             await asyncio.sleep(1)
