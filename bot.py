@@ -863,7 +863,6 @@ def build_main_panel(owner_id: int, msg_key: str) -> Tuple[str, InlineKeyboardMa
                 kb.row(*buf)
     kb.row(
         InlineKeyboardButton(text="حساب کاربری", callback_data=f"account_info:{owner_id}"),
-        InlineKeyboardButton(text="ورود به سلف ساز", url="https://t.me/Self1vex_bot"),
     )
     kb.row(InlineKeyboardButton(text="✕ بستن پنل", callback_data=f"close_panel:{owner_id}"))
     return text, kb.as_markup()
