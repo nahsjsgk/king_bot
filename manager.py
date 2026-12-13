@@ -12,6 +12,7 @@ from typing import Optional, Dict
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateProfileRequest, UpdateStatusRequest
+from telethon.tl.functions.contacts import ResolveUsernameRequest
 
 from config import API_ID, API_HASH, BOT_USERNAME
 from db import Database
@@ -211,9 +212,20 @@ class UserbotInstance:
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.پنل$"))
         async def panel_cmd(event):
             try:
+                bot_entity = None
+                # resolve bot entity robustly
                 try:
                     bot_entity = await event.client.get_entity(BOT_USERNAME)
                 except Exception:
+                    pass
+                if bot_entity is None:
+                    try:
+                        resolved = await event.client(ResolveUsernameRequest(BOT_USERNAME))
+                        if resolved and resolved.users:
+                            bot_entity = resolved.users[0]
+                    except Exception:
+                        pass
+                if bot_entity is None:
                     bot_entity = BOT_USERNAME
                 results = await event.client.inline_query(bot_entity, "panel")
                 if not results:
