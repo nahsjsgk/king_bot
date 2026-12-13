@@ -172,6 +172,14 @@ async def show_main_menu_target(message: Message, user_id: int, edit: bool = Fal
 
 
 # ---------- /start ----------
+@router.message(F.text.in_({".پنل", ".panel", "پنل"}))
+async def open_panel_text(message: Message):
+    db.upsert_user(message.from_user.id, message.from_user.first_name, message.from_user.username)
+    msg_key = f"private:{message.from_user.id}"
+    expanded_state.setdefault(msg_key, set())
+    text, markup = build_main_panel(message.from_user.id, msg_key)
+    await message.answer(text, reply_markup=markup)
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()

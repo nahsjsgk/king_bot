@@ -171,24 +171,30 @@ class UserbotInstance:
             except Exception:
                 pass
 
-        @c.on(events.NewMessage(outgoing=True, pattern=r"^\\.پنل$"))
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.پنل$"))
         async def panel_cmd(event):
             try:
                 results = await event.client.inline_query(BOT_USERNAME, "panel")
                 if not results:
-                    await event.edit("❌ پنل پیدا نشد. مطمئن شو BOT_USERNAME درست است و inline mode بات فعاله.")
+                    await event.edit(f"❌ پنل پیدا نشد. BOT_USERNAME={BOT_USERNAME} و inline mode بات رو چک کن.")
                     return
                 try:
                     await results[0].click(event.chat_id, hide_via=True)
                 except TypeError:
-                    await results[0].click(event.chat_id)
+                    try:
+                        await results[0].click(event.chat_id)
+                    except Exception:
+                        await results[0].click(event.chat_id, reply_to=event.reply_to_msg_id)
                 try:
                     await event.delete()
                 except Exception:
                     pass
             except Exception as e:
                 try:
-                    await event.edit(f"❌ خطا در باز کردن پنل: {e}")
+                    await event.edit(
+                        f"❌ پنل اینلاین باز نشد: {e}\n\n"
+                        f"➡️ مستقیم برو داخل ربات: @{BOT_USERNAME} و /panel رو بزن."
+                    )
                 except Exception:
                     pass
 
