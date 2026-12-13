@@ -98,7 +98,7 @@ class UserbotInstance:
 
     async def _background_loop(self):
         """Apply enabled features periodically (Iran time)."""
-        await asyncio.sleep(5)
+        await asyncio.sleep(3)
         while self.running and self.client:
             try:
                 uid = self.user_id
@@ -124,8 +124,9 @@ class UserbotInstance:
                         try:
                             await self.client(UpdateProfileRequest(first_name=name[:64]))
                             self._last_name_applied = name
+                            log.info("name_clock updated for %s -> %s", uid, tstr)
                         except Exception as e:
-                            log.debug("name_clock update failed: %s", e)
+                            log.warning("name_clock update failed: %s", e)
 
                 # Time/clock on bio
                 if self.db.is_on(uid, "bio_clock"):
@@ -138,16 +139,22 @@ class UserbotInstance:
                         try:
                             await self.client(UpdateProfileRequest(about=bio[:70]))
                             self._last_bio_applied = bio
+                            log.info("bio_clock updated for %s -> %s", uid, tstr)
                         except Exception as e:
-                            log.debug("bio_clock update failed: %s", e)
+                            log.warning("bio_clock update failed: %s", e)
 
             except asyncio.CancelledError:
                 return
             except Exception as e:
                 log.debug("background loop error: %s", e)
 
-            # update every 30 seconds (name/bio change at minute boundary is enough)
-            await asyncio.sleep(30)
+            # Sleep until next minute boundary (Iran time) for precise clock updates
+            now = iran_now()
+            seconds_to_next_minute = 60 - now.second
+            if seconds_to_next_minute <= 0:
+                seconds_to_next_minute = 60
+            # wake a bit after minute change
+            await asyncio.sleep(seconds_to_next_minute + 2)
 
     def _register_handlers(self):
         c = self.client
