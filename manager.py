@@ -6,16 +6,45 @@ import asyncio
 import logging
 import os
 import re
-from typing import Optional
+from datetime import datetime, timezone, timedelta
+from typing import Optional, Dict
 
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
-from telethon.tl.functions.account import UpdateProfileRequest
+from telethon.tl.functions.account import UpdateProfileRequest, UpdateStatusRequest
 
 from config import API_ID, API_HASH, BOT_USERNAME
 from db import Database
 
 log = logging.getLogger("king.userbot")
+
+IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
+
+def iran_now():
+    return datetime.now(IRAN_TZ)
+
+def format_iran_time():
+    return iran_now().strftime("%H:%M")
+
+def format_iran_clock():
+    return iran_now().strftime("%H:%M:%S")
+
+# Simple font maps for name styling
+_FONT_MAP = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "𝓪𝓫𝓬𝓭𝓮𝓯𝓰𝓱𝓲𝓳𝓴𝓵𝓶𝓷𝓸𝓹𝓺𝓻𝓼𝓽𝓾𝓿𝔀𝔁𝔂𝔃𝓐𝓑𝓒𝓓𝓔𝓕𝓖𝓗𝓘𝓙𝓚𝓛𝓜𝓝𝓞𝓟𝓠𝓡𝓢𝓣𝓤𝓥𝓦𝓧𝓨𝓩0123456789"
+)
+_BOLD_MAP = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "𝗮𝗯𝗰𝗱𝗲𝗳𝗴𝗵𝗶𝗷𝗸𝗹𝗺𝗻𝗼𝗽𝗾𝗿𝘀𝘁𝘂𝘃𝘄𝘅𝘆𝘇𝗔𝗕𝗖𝗗𝗘𝗙𝗚𝗛𝗜𝗝𝗞𝗟𝗠𝗡𝗢𝗣𝗤𝗥𝗦𝗧𝗨𝗩𝗪𝗫𝗬𝗭𝟬𝟭𝟮𝟯𝟰𝟱𝟲𝟳𝟴𝟵"
+)
+
+def stylize_name(name: str, font: bool=False, bold: bool=False) -> str:
+    if bold:
+        return name.translate(_BOLD_MAP)
+    if font:
+        return name.translate(_FONT_MAP)
+    return name
 
 
 class UserbotInstance:
@@ -25,8 +54,11 @@ class UserbotInstance:
         self.db = db
         self.client: Optional[TelegramClient] = None
         self._task: Optional[asyncio.Task] = None
+        self._bg_task: Optional[asyncio.Task] = None
         self.me = None
         self.running = False
+        self._last_name_applied = None
+        self._last_bio_applied = None
 
     async def start(self):
         if not API_ID or not API_HASH:
@@ -38,6 +70,7 @@ class UserbotInstance:
             raise RuntimeError("Session is not authorized")
         self.me = await self.client.get_me()
         self.running = True
+        self._bg_task = asyncio.create_task(self._background_loop())
         log.info("Userbot started for user_id=%s tg_id=%s", self.user_id, getattr(self.me, 'id', None))
 
     async def run(self):
@@ -51,16 +84,94 @@ class UserbotInstance:
 
     async def stop(self):
         self.running = False
+        if self._bg_task:
+            self._bg_task.cancel()
+            try:
+                await self._bg_task
+            except Exception:
+                pass
         if self.client:
             try:
                 await self.client.disconnect()
             except Exception:
                 pass
 
+    async def _background_loop(self):
+        """Apply enabled features periodically (Iran time)."""
+        await asyncio.sleep(5)
+        while self.running and self.client:
+            try:
+                uid = self.user_id
+                now = iran_now()
+                tstr = now.strftime("%H:%M")
+
+                # Auto online
+                if self.db.is_on(uid, "auto_online"):
+                    try:
+                        await self.client(UpdateStatusRequest(offline=False))
+                    except Exception:
+                        pass
+
+                # Time/clock on name
+                if self.db.is_on(uid, "time_name"):
+                    base = (self.db.get_setting(uid, "base_name", "") or None) or (getattr(self.me, 'first_name', None) or "KING")
+                    name = f"{base} | {tstr}"
+                    if self.db.is_on(uid, "bold_name"):
+                        name = stylize_name(name, bold=True)
+                    elif self.db.is_on(uid, "font_name"):
+                        name = stylize_name(name, font=True)
+                    if name != self._last_name_applied:
+                        try:
+                            await self.client(UpdateProfileRequest(first_name=name[:64]))
+                            self._last_name_applied = name
+                        except Exception as e:
+                            log.debug("time_name update failed: %s", e)
+
+                # Time/clock on bio
+                if self.db.is_on(uid, "clock_bio") or self.db.is_on(uid, "time_bio"):
+                    base_bio = (self.db.get_setting(uid, "base_bio", "") or None) or ""
+                    if base_bio:
+                        bio = f"{base_bio} | {tstr}"
+                    else:
+                        bio = f"⏰ {tstr} (Iran)"
+                    if bio != self._last_bio_applied:
+                        try:
+                            await self.client(UpdateProfileRequest(about=bio[:70]))
+                            self._last_bio_applied = bio
+                        except Exception as e:
+                            log.debug("time_bio update failed: %s", e)
+
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                log.debug("background loop error: %s", e)
+
+            # update every 30 seconds (name/bio change at minute boundary is enough)
+            await asyncio.sleep(30)
+
     def _register_handlers(self):
         c = self.client
 
-        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.پنل$"))
+        @c.on(events.NewMessage(incoming=True))
+        async def auto_seen_handler(event):
+            try:
+                uid = self.user_id
+                if self.db.is_on(uid, "auto_seen"):
+                    try:
+                        await event.client.send_read_acknowledge(event.chat_id, max_id=event.id)
+                    except Exception:
+                        pass
+                # Typing mode
+                if self.db.is_on(uid, "typing_mode"):
+                    try:
+                        async with event.client.action(event.chat_id, 'typing'):
+                            await asyncio.sleep(1)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\\.پنل$"))
         async def panel_cmd(event):
             try:
                 results = await event.client.inline_query(BOT_USERNAME, "panel")
@@ -89,7 +200,9 @@ class UserbotInstance:
         async def set_name_cmd(event):
             name = event.pattern_match.group(1).strip()
             try:
-                await event.client(UpdateProfileRequest(first_name=name))
+                await event.client(UpdateProfileRequest(first_name=name[:64]))
+                self.db.set_setting(self.user_id, "base_name", name[:64])
+                self._last_name_applied = None
                 await event.edit(f"✅ اسم به «{name}» تغییر کرد.")
             except Exception as e:
                 await event.edit(f"❌ خطا: {e}")
@@ -98,7 +211,9 @@ class UserbotInstance:
         async def set_bio_cmd(event):
             bio = event.pattern_match.group(1).strip()
             try:
-                await event.client(UpdateProfileRequest(about=bio))
+                await event.client(UpdateProfileRequest(about=bio[:70]))
+                self.db.set_setting(self.user_id, "base_bio", bio[:70])
+                self._last_bio_applied = None
                 await event.edit("✅ بیو آپدیت شد.")
             except Exception as e:
                 await event.edit(f"❌ خطا: {e}")
