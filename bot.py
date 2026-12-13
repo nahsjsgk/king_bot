@@ -17,13 +17,14 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 import html
 
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError, FloodWaitError, PasswordHashInvalidError
 
-from config import BOT_TOKEN, ADMIN_IDS, BRAND_NAME, CHANNEL_SOON_TEXT, API_ID, API_HASH, PANEL_TITLE, PANEL_IMAGE_URL, PANEL_IMAGE_PATH
+from config import BOT_TOKEN, ADMIN_IDS, BRAND_NAME, CHANNEL_SOON_TEXT, CHANNEL_URL, CHANNEL_TITLE, API_ID, API_HASH, PANEL_TITLE, PANEL_IMAGE_URL, PANEL_IMAGE_PATH
 from db import Database, now_ts
 
 logging.basicConfig(level=logging.INFO)
