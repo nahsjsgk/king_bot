@@ -192,7 +192,11 @@ class UserbotInstance:
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.پنل$"))
         async def panel_cmd(event):
             try:
-                results = await event.client.inline_query(BOT_USERNAME, "panel")
+                try:
+                    bot_entity = await event.client.get_entity(BOT_USERNAME)
+                except Exception:
+                    bot_entity = BOT_USERNAME
+                results = await event.client.inline_query(bot_entity, "panel")
                 if not results:
                     await event.edit(f"❌ پنل پیدا نشد. BOT_USERNAME={BOT_USERNAME} و inline mode بات رو چک کن.")
                     return
