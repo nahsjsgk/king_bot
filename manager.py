@@ -114,7 +114,11 @@ class UserbotInstance:
 
                 # Time/clock on name
                 if self.db.is_on(uid, "name_clock"):
-                    base = (self.db.get_setting(uid, "base_name", "") or None) or (getattr(self.me, 'first_name', None) or "KING")
+                    base = (self.db.get_setting(uid, "base_name", "") or None)
+                    if not base:
+                        current = getattr(self.me, 'first_name', None) or "KING"
+                        base = re.sub(r'\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*$', '', current).strip() or "KING"
+                        self.db.set_setting(uid, "base_name", base)
                     name = f"{base} | {tstr}"
                     if self.db.is_on(uid, "bold_name"):
                         name = stylize_name(name, bold=True)
@@ -127,10 +131,23 @@ class UserbotInstance:
                             log.info("name_clock updated for %s -> %s", uid, tstr)
                         except Exception as e:
                             log.warning("name_clock update failed: %s", e)
+                else:
+                    # if clock turned off, reset so next enable reapplies cleanly
+                    self._last_name_applied = None
 
                 # Time/clock on bio
                 if self.db.is_on(uid, "bio_clock"):
-                    base_bio = (self.db.get_setting(uid, "base_bio", "") or None) or ""
+                    base_bio = (self.db.get_setting(uid, "base_bio", "") or None)
+                    if not base_bio:
+                        try:
+                            me_full = await self.client.get_me()
+                            current_bio = getattr(me_full, 'about', None) or ""
+                        except Exception:
+                            current_bio = ""
+                        base_bio = re.sub(r'\s*[|•-]?\s*⏰?\s*\d{1,2}:\d{2}(:\d{2})?\s*(Iran)?\s*$', '', current_bio).strip()
+                        base_bio = re.sub(r'\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*$', '', base_bio).strip()
+                        # store even empty marker as special? no, store empty string meaning no base
+                        self.db.set_setting(uid, "base_bio", base_bio)
                     if base_bio:
                         bio = f"{base_bio} | {tstr}"
                     else:
@@ -142,6 +159,8 @@ class UserbotInstance:
                             log.info("bio_clock updated for %s -> %s", uid, tstr)
                         except Exception as e:
                             log.warning("bio_clock update failed: %s", e)
+                else:
+                    self._last_bio_applied = None
 
             except asyncio.CancelledError:
                 return
