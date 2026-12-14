@@ -1,5 +1,6 @@
+
 """
-Font styles for KING selfbot (English/Latin letters + digits).
+Font styles for KING selfbot (English/Latin letters + digits + Persian/Arabic).
 """
 from typing import Dict, List, Tuple
 
@@ -19,7 +20,7 @@ def _build_map(upper: str, lower: str, digits: str = "0123456789") -> Dict[str, 
             m[c] = digits[i]
     return m
 
-# Note: some unicode alphabets have holes (e.g. script H, fraktur C/H/I/R/Z). 
+# Note: some unicode alphabets have holes (e.g. script H, fraktur C/H/I/R/Z).
 # We fill holes with reasonable fallbacks.
 
 _FONTS_RAW: List[Tuple[str, str, str, str, str]] = [
@@ -46,13 +47,131 @@ for key, label, up, lo, di in _FONTS_RAW:
 FONT_LABELS: Dict[str, str] = {k: lbl for k, lbl in FONT_LIST}
 
 
+# ---------------- Persian/Arabic styling ----------------
+# Arabic/Persian letters that can connect to the next letter (right-joining / dual-joining)
+_CONNECTABLE = set("بتثجچحخسشصضطظعغفقکگلمنهیئيپژگچه")
+_ARABIC_RANGE = (
+    ('\u0600', '\u06FF'),  # Arabic
+    ('\u0750', '\u077F'),  # Arabic Supplement
+    ('\u08A0', '\u08FF'),  # Arabic Extended-A
+    ('\uFB50', '\uFDFF'),  # Arabic Presentation Forms-A
+    ('\uFE70', '\uFEFF'),  # Arabic Presentation Forms-B
+)
+
+def _is_arabic(ch: str) -> bool:
+    return any(a <= ch <= b for a, b in _ARABIC_RANGE)
+
+
+def _kashida_style(text: str, count: int = 1) -> str:
+    # Insert kashida (ـ) after connectable letters when followed by another Arabic letter
+    if count <= 0:
+        return text
+    out = []
+    chars = list(text)
+    for i, ch in enumerate(chars):
+        out.append(ch)
+        if ch in _CONNECTABLE:
+            # look ahead for next non-space Arabic letter
+            j = i + 1
+            while j < len(chars) and chars[j] == ' ':
+                j += 1
+            if j < len(chars) and _is_arabic(chars[j]):
+                out.append('ـ' * count)
+    return ''.join(out)
+
+
+def _spaced_style(text: str, gap: str = ' ') -> str:
+    # Add gap between Arabic/Persian letters (keeps words somewhat separated)
+    out = []
+    chars = list(text)
+    for i, ch in enumerate(chars):
+        out.append(ch)
+        if _is_arabic(ch) and i + 1 < len(chars) and _is_arabic(chars[i + 1]):
+            out.append(gap)
+    return ''.join(out)
+
+
+def _diacritic_style(text: str) -> str:
+    # Add light decorative diacritics after Arabic letters (visual style, not meaningful)
+    # Use a small cycle of marks that are common and not too intrusive.
+    marks = ['\u064E', '\u0650', '\u064F', '\u0651', '\u064B']  # fatha, kasra, damma, shadda, fathatan
+    out = []
+    idx = 0
+    for ch in text:
+        out.append(ch)
+        if _is_arabic(ch) and ch not in ('\u0640',) and not ('\u064B' <= ch <= '\u0652'):
+            out.append(marks[idx % len(marks)])
+            idx += 1
+    return ''.join(out)
+
+
+def _kashida_diacritic_style(text: str) -> str:
+    # Mix kashida and light diacritics
+    text = _kashida_style(text, 1)
+    marks = ['\u064E', '\u0650', '\u064F']  # fatha, kasra, damma
+    out = []
+    idx = 0
+    for ch in text:
+        out.append(ch)
+        if _is_arabic(ch) and ch != '\u0640' and not ('\u064B' <= ch <= '\u0652'):
+            if idx % 2 == 0:
+                out.append(marks[(idx // 2) % len(marks)])
+            idx += 1
+    return ''.join(out)
+
+
+def _spaced_kashida_style(text: str) -> str:
+    # space + kashida feel: insert thin space between letters
+    out = []
+    chars = list(text)
+    for i, ch in enumerate(chars):
+        out.append(ch)
+        if _is_arabic(ch) and i + 1 < len(chars) and _is_arabic(chars[i + 1]):
+            out.append('ـ')
+            out.append(' ')
+    return ''.join(out)
+
+
+def _apply_persian_style(text: str, font_key: str) -> str:
+    # Apply a Persian-friendly visual style depending on selected font.
+    if font_key == "sans_bold":
+        return _kashida_style(text, 1)
+    if font_key == "sans_italic":
+        return _diacritic_style(text)
+    if font_key == "sans_bold_italic":
+        return _kashida_style(text, 2)
+    if font_key == "mono":
+        return _spaced_style(text, ' ')
+    if font_key == "script":
+        return _kashida_diacritic_style(text)
+    if font_key == "bold_script":
+        return _kashida_style(text, 2)
+    if font_key == "fraktur":
+        return _spaced_kashida_style(text)
+    if font_key == "bold_fraktur":
+        return _kashida_style(text, 3)
+    if font_key == "double":
+        return _spaced_style(text, '  ')
+    if font_key == "fullwidth":
+        return _spaced_style(text, '‌')  # ZWNJ spacing
+    return text
+
+
 def apply_font(text: str, font_key: str) -> str:
-    if not font_key or font_key == "off":
+    if not text or not font_key or font_key == "off":
         return text
     m = FONT_MAPS.get(font_key)
     if not m:
         return text
-    return "".join(m.get(ch, ch) for ch in text)
+
+    # 1) Map Latin letters/digits
+    out = "".join(m.get(ch, ch) for ch in text)
+
+    # 2) Apply Persian/Arabic styling if there is any Arabic script
+    if any(_is_arabic(ch) for ch in text):
+        out = _apply_persian_style(out, font_key)
+
+    return out
 
 
 def font_preview(font_key: str, sample: str = "King Self") -> str:
