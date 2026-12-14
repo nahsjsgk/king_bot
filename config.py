@@ -29,7 +29,7 @@ else:
 # ---------- Branding ----------
 BRAND_NAME = "KING"
 PANEL_TITLE = "㋡ 𝗞𝗜𝗡𝗚 𝗣𝗔𝗡𝗘𝗟"
-PANEL_IMAGE_PATH = os.getenv("PANEL_IMAGE_PATH", "assets/panel.jpg")
+PANEL_IMAGE_PATH = os.getenv("PANEL_IMAGE_PATH", "assets/panel.png")
 # Public URL for inline photo panel (optional). If empty, inline panel is sent as text/article.
 PANEL_IMAGE_URL = os.getenv("PANEL_IMAGE_URL", "")
 
