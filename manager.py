@@ -464,6 +464,42 @@ class UserbotInstance:
             )
             await event.edit(text)
 
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^بلاک$"))
+        async def block_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام طرف ریپلای کن و بزن بلاک.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                from telethon.tl.functions.contacts import BlockRequest
+                await event.client(BlockRequest(id=sender))
+                name = getattr(sender, 'first_name', '') or 'کاربر'
+                await event.edit(f"✅ {name} بلاک شد.")
+            except Exception as e:
+                await event.edit(f"❌ خطا در بلاک: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^(آنبلاک|آن بلاک|انلاک)$"))
+        async def unblock_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام طرف ریپلای کن و بزن آنبلاک.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                from telethon.tl.functions.contacts import UnblockRequest
+                await event.client(UnblockRequest(id=sender))
+                name = getattr(sender, 'first_name', '') or 'کاربر'
+                await event.edit(f"✅ {name} آنبلاک شد.")
+            except Exception as e:
+                await event.edit(f"❌ خطا در آنبلاک: {e}")
+
         @c.on(events.NewMessage(outgoing=True, pattern=r"^id$"))
         async def id_cmd(event):
             if event.is_reply:
@@ -629,7 +665,7 @@ class UserbotInstance:
                 # skip commands
                 if lower.startswith(('.', '/')):
                     return
-                if lower in ('id', 'راهنما', 'پنل', 'اطلاعات', 'وضعیت ساعت'):
+                if lower in ('id', 'راهنما', 'پنل', 'اطلاعات', 'وضعیت ساعت', 'بلاک', 'آن بلاک', 'آنبلاک', 'انلاک'):
                     return
                 if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                     return
