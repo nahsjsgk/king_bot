@@ -212,8 +212,8 @@ class UserbotInstance:
             except Exception as e:
                 log.warning("background loop error: %s", e)
 
-            # Simple reliable loop: check every 20s. Equality checks prevent duplicate API calls.
-            await asyncio.sleep(20)
+            # Check every 1s. Equality checks prevent duplicate API calls.
+            await asyncio.sleep(1)
 
     def _register_handlers(self):
         c = self.client
