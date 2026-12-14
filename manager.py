@@ -4,6 +4,7 @@ Runs on the user's own Telegram account using a saved StringSession.
 """
 import asyncio
 import logging
+import time
 import os
 import re
 from datetime import datetime, timezone, timedelta
@@ -80,6 +81,7 @@ class UserbotInstance:
         self._last_name_applied = None
         self._last_bio_applied = None
         self._last_diamond_minute = None
+        self._forcejoin_warned = {}  # sender_id -> ts
 
     async def start(self):
         if not API_ID or not API_HASH:
@@ -228,6 +230,66 @@ class UserbotInstance:
                 is_channel = event.is_channel and not event.is_group
                 sender = await event.get_sender() if is_private else None
                 is_bot = bool(getattr(sender, 'bot', False)) if sender else False
+
+                # Force join for PV
+                if is_private and not is_bot and self.db.is_on(uid, "force_join"):
+                    target = (self.db.get_setting(uid, "force_join_target", "") or "").strip()
+                    sender_id = getattr(sender, 'id', None)
+                    if target and sender_id and sender_id != uid:
+                        joined = True
+                        try:
+                            t = target.strip()
+                            # normalize common link formats
+                            for prefix in ("https://t.me/", "http://t.me/", "t.me/", "@"):
+                                pass
+                            ent = await event.client.get_entity(t)
+                            try:
+                                from telethon.tl.functions.channels import GetParticipantRequest
+                                await event.client(GetParticipantRequest(ent, sender_id))
+                                joined = True
+                            except Exception as e2:
+                                en2 = type(e2).__name__
+                                if 'UserNotParticipant' in en2:
+                                    joined = False
+                                else:
+                                    # fallback check
+                                    try:
+                                        perms = await event.client.get_permissions(ent, sender_id)
+                                        if perms is None:
+                                            joined = False
+                                        elif getattr(perms, 'is_banned', False):
+                                            joined = False
+                                        else:
+                                            joined = True
+                                    except Exception as e3:
+                                        en3 = type(e3).__name__
+                                        if 'UserNotParticipant' in en3:
+                                            joined = False
+                                        else:
+                                            joined = True
+                        except Exception as e:
+                            en = type(e).__name__
+                            if 'UserNotParticipant' in en:
+                                joined = False
+                            else:
+                                # unknown error (bad target etc.) -> don't block
+                                joined = True
+                                log.warning("force_join check error for %s target=%s: %s", uid, target, e)
+
+                        if not joined:
+                            try:
+                                await event.delete()
+                            except Exception:
+                                pass
+                            now_ts_v = time.time()
+                            last = self._forcejoin_warned.get(sender_id, 0)
+                            if now_ts_v - last > 60:
+                                self._forcejoin_warned[sender_id] = now_ts_v
+                                try:
+                                    await event.respond(f"برای ارسال پیام باید اول عضو این کانال/گپ بشی:\n{target}")
+                                except Exception:
+                                    pass
+                            return
 
                 do_seen = False
                 if is_private and is_bot and self.db.is_on(uid, "seen_bot"):

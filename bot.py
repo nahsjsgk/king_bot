@@ -51,6 +51,7 @@ pending_logins = {}
 # Simple pending input flags (more reliable than FSM for inline callbacks)
 pending_name_input: set = set()
 pending_bio_input: set = set()
+pending_forcejoin_input: set = set()
 
 
 # ---------- main menu (KING) ----------
@@ -139,6 +140,10 @@ class NameSetup(StatesGroup):
 
 class BioSetup(StatesGroup):
     waiting_bio = State()
+
+
+class ForceJoinSetup(StatesGroup):
+    waiting_target = State()
 
 
 # ---------- helpers ----------
@@ -268,6 +273,7 @@ async def cmd_cancel(message: Message, state: FSMContext):
     await _cleanup_pending_login(uid)
     pending_name_input.discard(uid)
     pending_bio_input.discard(uid)
+    pending_forcejoin_input.discard(uid)
     await state.clear()
     await message.answer("لغو شد.", reply_markup=main_menu_for(uid))
 
@@ -1024,6 +1030,29 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             lines.append("هنوز کسی وارد نشده.")
         return {"title":"فضول‌ها","text":"\n".join(lines),"buttons":[[("بازگشت", f"cmds_back:{owner_id}")]]}
 
+    if key == "force_join_commands":
+        target = (db.get_setting(owner_id, "force_join_target", "") or "").strip()
+        status = on_off_fa(owner_id, "force_join")
+        text = (
+            "عضویت اجباری پیوی\n\n"
+            f"وضعیت: {status}\n"
+            f"کانال/گپ مقصد: {target or '(تنظیم نشده)'}\n\n"
+            "وقتی روشنه، اگر کسی تو پیوی پیام بده و عضو کانال/گپ نباشه:\n"
+            "• پیامش پاک میشه\n"
+            "• براش پیام عضویت ارسال میشه\n\n"
+            "اول لینک/یوزرنیم کانال یا گپ رو تنظیم کن، بعد روشنش کن."
+        )
+        return {
+            "title":"عضویت اجباری پیوی",
+            "text": text,
+            "buttons": [
+                [(f"عضویت اجباری: {on_off_label(owner_id,'force_join')}", f"toggle:force_join:{owner_id}")],
+                [("✏️ تنظیم لینک کانال/گپ", f"sfp:{owner_id}")],
+                [("🗑 حذف مقصد", f"clear_force_join:{owner_id}")],
+                [("بازگشت", f"cmds_back:{owner_id}")],
+            ],
+        }
+
     d = {"title": key, "text": f"بخش {key}", "buttons": [[("بازگشت", f"cmds_back:{owner_id}")]]}
     defs = {
         "user_mute": {"title":"سکوت کاربران","text":"سکوت کاربران\n\nهر کاربری که سکوت بشه، نمی‌تونه در پیوی بهت پیام بده (پیام‌هاش حذف میشه).\n\nبرای سکوت کردن روی پیام کاربر ریپلای کن و بزن: سکوت\nبرای حذف از سکوت: حذف سکوت","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -1464,6 +1493,50 @@ async def cb_bio_font_menu(call: CallbackQuery):
     await call.answer()
 
 
+@router.callback_query(F.data.startswith("sfp:"))
+async def cb_set_force_join_prompt(call: CallbackQuery, state: FSMContext):
+    owner_id = int(call.data.split(":", 1)[1])
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    pending_forcejoin_input.add(owner_id)
+    pending_name_input.discard(owner_id)
+    pending_bio_input.discard(owner_id)
+    try:
+        await state.set_state(ForceJoinSetup.waiting_target)
+        await state.update_data(owner_id=owner_id)
+    except Exception:
+        pass
+    await call.answer("لینک/یوزرنیم کانال یا گپ رو تو پیوی ربات بفرست", show_alert=True)
+    try:
+        await call.bot.send_message(
+            owner_id,
+            "✏️ لینک یا یوزرنیم کانال/گپ رو بفرست.\n"
+            "مثال: @mychannel یا https://t.me/mychannel\n"
+            "(برای لغو /cancel بزن)"
+        )
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("clear_force_join:"))
+async def cb_clear_force_join(call: CallbackQuery):
+    owner_id = int(call.data.split(":", 1)[1])
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    db.set_setting(owner_id, "force_join_target", "")
+    await call.answer("مقصد پاک شد")
+    text, markup = build_submenu(owner_id, "force_join_commands")
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+
+
 @router.callback_query(F.data.startswith("snp:"))
 async def cb_set_name_prompt(call: CallbackQuery, state: FSMContext):
     owner_id = int(call.data.split(":", 1)[1])
@@ -1667,6 +1740,25 @@ async def bio_setup_receive(message: Message, state: FSMContext):
     await message.answer(("✅ " if ok else "❌ ") + msg)
 
 
+@router.message(ForceJoinSetup.waiting_target)
+async def forcejoin_setup_receive(message: Message, state: FSMContext):
+    text = (message.text or "").strip()
+    uid = message.from_user.id
+    if text.lower() in ("/cancel", "لغو"):
+        pending_forcejoin_input.discard(uid)
+        await state.clear()
+        await message.answer("لغو شد.")
+        return
+    if not text:
+        await message.answer("یه لینک یا یوزرنیم بفرست.")
+        return
+    pending_forcejoin_input.discard(uid)
+    target = text.split()[0]
+    db.set_setting(uid, "force_join_target", target)
+    await state.clear()
+    await message.answer(f"✅ مقصد عضویت اجباری ذخیره شد:\n{target}\n\nحالا می‌تونی از پنل روشنش کنی.")
+
+
 @router.message(ReactionSetup.waiting_emoji)
 async def reaction_emoji_receive(message: Message, state: FSMContext):
     text = (message.text or "").strip()
@@ -1730,6 +1822,22 @@ async def fallback(message: Message, state: FSMContext):
         ok, msg = await manager.apply_bio(uid, text)
         await state.clear()
         await message.answer(("✅ " if ok else "❌ ") + msg)
+        return
+
+    if uid in pending_forcejoin_input:
+        if text.lower() in ("/cancel", "لغو"):
+            pending_forcejoin_input.discard(uid)
+            await state.clear()
+            await message.answer("لغو شد.")
+            return
+        if not text:
+            await message.answer("یه لینک یا یوزرنیم بفرست.")
+            return
+        pending_forcejoin_input.discard(uid)
+        target = text.split()[0]
+        db.set_setting(uid, "force_join_target", target)
+        await state.clear()
+        await message.answer(f"✅ مقصد عضویت اجباری ذخیره شد:\n{target}\n\nحالا می‌تونی از پنل روشنش کنی.")
         return
 
     current = await state.get_state()
