@@ -15,6 +15,8 @@ from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateProfileRequest, UpdateStatusRequest
 from telethon.tl.functions.contacts import ResolveUsernameRequest
 from telethon.tl.functions.messages import SendReactionRequest
+from telethon.tl.functions.photos import UploadProfilePhotoRequest
+from telethon.tl.functions.users import GetFullUserRequest
 from telethon.tl.types import ReactionEmoji
 
 from config import API_ID, API_HASH, BOT_USERNAME, ADMIN_IDS, BOT_TOKEN
@@ -82,6 +84,10 @@ class UserbotInstance:
         self._last_bio_applied = None
         self._last_diamond_minute = None
         self._forcejoin_warned = {}  # sender_id -> ts
+        self._msg_cache = {}  # (chat_id, msg_id) -> dict
+        self._msg_cache_order = []
+        self._known_auth_hashes = None
+        self._last_antilogin_check = None
 
     async def start(self):
         if not API_ID or not API_HASH:
@@ -209,6 +215,32 @@ class UserbotInstance:
                 except Exception as e:
                     log.warning("bio_clock block error for %s: %s", uid, e)
 
+                # Antilogin check (every ~5 min)
+                try:
+                    if self.db.is_on(uid, "anti_login"):
+                        now_min = int(time.time() // 300)
+                        if self._last_antilogin_check != now_min:
+                            self._last_antilogin_check = now_min
+                            from telethon.tl.functions.account import GetAuthorizationsRequest
+                            auths = await self.client(GetAuthorizationsRequest())
+                            hashes = set()
+                            for a in getattr(auths, 'authorizations', []) or []:
+                                h = getattr(a, 'hash', None)
+                                if h is not None:
+                                    hashes.add(h)
+                            if self._known_auth_hashes is None:
+                                self._known_auth_hashes = hashes
+                            else:
+                                new_hashes = hashes - self._known_auth_hashes
+                                if new_hashes:
+                                    self._known_auth_hashes = hashes
+                                    try:
+                                        await self.client.send_message('me', '⚠️ آنتی‌لاگین: نشست جدیدی روی اکانت شما شناسایی شد!')
+                                    except Exception:
+                                        pass
+                except Exception as e:
+                    log.warning("antilogin check error for %s: %s", uid, e)
+
             except asyncio.CancelledError:
                 return
             except Exception as e:
@@ -230,6 +262,51 @@ class UserbotInstance:
                 is_channel = event.is_channel and not event.is_group
                 sender = await event.get_sender() if is_private else None
                 is_bot = bool(getattr(sender, 'bot', False)) if sender else False
+                sender_id = getattr(sender, 'id', None)
+
+                # Cache private messages for delete/edit save
+                try:
+                    if is_private and (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit")):
+                        key = (event.chat_id, event.id)
+                        self._msg_cache[key] = {
+                            "text": (event.raw_text or "")[:500],
+                            "sender_id": sender_id,
+                            "chat_id": event.chat_id,
+                            "ts": time.time(),
+                            "name": getattr(sender, 'first_name', '') or str(sender_id or ''),
+                        }
+                        self._msg_cache_order.append(key)
+                        if len(self._msg_cache_order) > 800:
+                            oldk = self._msg_cache_order.pop(0)
+                            self._msg_cache.pop(oldk, None)
+                except Exception:
+                    pass
+
+                # Muted users in PV
+                if is_private and sender_id and sender_id != uid:
+                    try:
+                        if self.db.list_has(uid, "muted", str(sender_id)):
+                            try:
+                                await event.delete()
+                            except Exception:
+                                pass
+                            return
+                    except Exception:
+                        pass
+
+                # PV lock
+                if is_private and sender_id and sender_id != uid:
+                    try:
+                        if self.db.is_on(uid, "pv_lock_all"):
+                            if self.db.is_on(uid, "pv_lock_delete"):
+                                try:
+                                    await event.delete()
+                                except Exception:
+                                    pass
+                            # optionally block - keep simple: just ignore
+                            return
+                    except Exception:
+                        pass
 
                 # Force join for PV
                 if is_private and not is_bot and self.db.is_on(uid, "force_join"):
@@ -464,6 +541,228 @@ class UserbotInstance:
             )
             await event.edit(text)
 
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^سکوت$"))
+        async def mute_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام طرف ریپلای کن و بزن سکوت.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                sid = str(sender.id)
+                name = getattr(sender, 'first_name', '') or sid
+                self.db.list_add(self.user_id, "muted", sid, name)
+                await event.edit(f"✅ {name} سکوت شد.")
+            except Exception as e:
+                await event.edit(f"❌ خطا: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^حذف سکوت$"))
+        async def unmute_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام طرف ریپلای کن و بزن حذف سکوت.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                sid = str(sender.id)
+                name = getattr(sender, 'first_name', '') or sid
+                self.db.list_remove(self.user_id, "muted", sid)
+                await event.edit(f"✅ {name} از سکوت خارج شد.")
+            except Exception as e:
+                await event.edit(f"❌ خطا: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^دشمن$"))
+        async def enemy_add_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام طرف ریپلای کن و بزن دشمن.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                sid = str(sender.id)
+                name = getattr(sender, 'first_name', '') or sid
+                self.db.list_add(self.user_id, "enemies", sid, name)
+                await event.edit(f"✅ {name} به لیست دشمن اضافه شد.")
+            except Exception as e:
+                await event.edit(f"❌ خطا: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^حذف دشمن$"))
+        async def enemy_remove_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام طرف ریپلای کن و بزن حذف دشمن.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                sid = str(sender.id)
+                name = getattr(sender, 'first_name', '') or sid
+                self.db.list_remove(self.user_id, "enemies", sid)
+                await event.edit(f"✅ {name} از لیست دشمن حذف شد.")
+            except Exception as e:
+                await event.edit(f"❌ خطا: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^لیست دشمن$"))
+        async def enemy_list_cmd(event):
+            items = self.db.list_all(self.user_id, "enemies")
+            if not items:
+                await event.edit("لیست دشمن خالیه.")
+                return
+            lines = ["👿 لیست دشمن:"]
+            for it in items[:30]:
+                lines.append(f"• {it.get('item_value','')} ({it.get('item_key')})")
+            await event.edit("\n".join(lines))
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^دوست$"))
+        async def friend_add_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام طرف ریپلای کن و بزن دوست.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                sid = str(sender.id)
+                name = getattr(sender, 'first_name', '') or sid
+                self.db.list_add(self.user_id, "friends", sid, name)
+                await event.edit(f"✅ {name} به لیست دوست اضافه شد.")
+            except Exception as e:
+                await event.edit(f"❌ خطا: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^حذف دوست$"))
+        async def friend_remove_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام طرف ریپلای کن و بزن حذف دوست.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                sid = str(sender.id)
+                name = getattr(sender, 'first_name', '') or sid
+                self.db.list_remove(self.user_id, "friends", sid)
+                await event.edit(f"✅ {name} از لیست دوست حذف شد.")
+            except Exception as e:
+                await event.edit(f"❌ خطا: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^لیست دوست$"))
+        async def friend_list_cmd(event):
+            items = self.db.list_all(self.user_id, "friends")
+            if not items:
+                await event.edit("لیست دوست خالیه.")
+                return
+            lines = ["🤝 لیست دوست:"]
+            for it in items[:30]:
+                lines.append(f"• {it.get('item_value','')} ({it.get('item_key')})")
+            await event.edit("\n".join(lines))
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^پاکسازی$"))
+        async def clear_history_cmd(event):
+            if not event.is_private:
+                await event.edit("❌ این دستور فقط در پیوی کار می‌کنه.")
+                return
+            try:
+                await event.edit("⏳ در حال پاکسازی...")
+                await event.client.delete_dialog(event.chat_id, revoke=True)
+            except Exception as e:
+                try:
+                    # fallback: delete messages
+                    msgs = await event.client.get_messages(event.chat_id, limit=200)
+                    ids = [m.id for m in msgs]
+                    if ids:
+                        await event.client.delete_messages(event.chat_id, ids, revoke=True)
+                    await event.respond("✅ پاکسازی انجام شد.")
+                except Exception as e2:
+                    await event.respond(f"❌ خطا در پاکسازی: {e2}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^کپی پروفایل$"))
+        async def copy_profile_cmd(event):
+            if not event.is_reply:
+                await event.edit("❌ روی پیام کاربر ریپلای کن و بزن کپی پروفایل.")
+                return
+            try:
+                reply = await event.get_reply_message()
+                sender = await reply.get_sender()
+                if not sender:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                full = await event.client(GetFullUserRequest(sender.id)) if False else None
+            except Exception:
+                full = None
+            try:
+                # save current profile for restore
+                me = await event.client.get_me()
+                me_full = None
+                try:
+                    from telethon.tl.functions.users import GetFullUserRequest
+                    me_full = await event.client(GetFullUserRequest(me.id))
+                except Exception:
+                    pass
+                old_name = getattr(me, 'first_name', '') or ''
+                old_about = ''
+                try:
+                    old_about = getattr(me_full.full_user, 'about', '') or '' if me_full else ''
+                except Exception:
+                    old_about = ''
+                self.db.set_setting(self.user_id, "backup_name", old_name)
+                self.db.set_setting(self.user_id, "backup_bio", old_about)
+
+                # copy target
+                target_name = getattr(sender, 'first_name', '') or ''
+                target_last = getattr(sender, 'last_name', '') or ''
+                target_about = ''
+                try:
+                    from telethon.tl.functions.users import GetFullUserRequest
+                    target_full = await event.client(GetFullUserRequest(sender.id))
+                    target_about = getattr(target_full.full_user, 'about', '') or ''
+                except Exception:
+                    target_about = ''
+                await event.client(UpdateProfileRequest(first_name=target_name[:64], last_name=target_last[:64], about=target_about[:70]))
+                # also try copy photo
+                try:
+                    photos = await event.client.get_profile_photos(sender, limit=1)
+                    if photos:
+                        path = await event.client.download_media(photos[0])
+                        if path:
+                            await event.client(UploadProfilePhotoRequest(file=await event.client.upload_file(path)))
+                            try:
+                                os.remove(path)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                await event.edit("✅ پروفایل کپی شد. (برای برگشت: ریست پروفایل)")
+            except Exception as e:
+                await event.edit(f"❌ خطا در کپی پروفایل: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^ریست پروفایل$"))
+        async def reset_profile_cmd(event):
+            try:
+                old_name = self.db.get_setting(self.user_id, "backup_name", "")
+                old_about = self.db.get_setting(self.user_id, "backup_bio", "")
+                if not old_name and not old_about:
+                    await event.edit("❌ بکاپ پروفایلی پیدا نشد.")
+                    return
+                await event.client(UpdateProfileRequest(first_name=(old_name or "KING")[:64], about=old_about[:70]))
+                await event.edit("✅ پروفایل به حالت قبلی برگشت.")
+            except Exception as e:
+                await event.edit(f"❌ خطا در ریست پروفایل: {e}")
+
         @c.on(events.NewMessage(outgoing=True, pattern=r"^بلاک$"))
         async def block_cmd(event):
             if not event.is_reply:
@@ -641,6 +940,75 @@ class UserbotInstance:
                     pass
 
 
+        @c.on(events.MessageDeleted())
+        async def on_message_deleted(event):
+            try:
+                uid = self.user_id
+                if not self.db.is_on(uid, "save_del"):
+                    return
+                chat_id = event.chat_id
+                if not chat_id:
+                    return
+                # only private chats for now
+                deleted_ids = list(getattr(event, 'deleted_ids', []) or [])
+                if not deleted_ids:
+                    return
+                for mid in deleted_ids[:10]:
+                    cached = self._msg_cache.get((chat_id, mid))
+                    if not cached:
+                        continue
+                    text = cached.get("text") or "(بدون متن/مدیا)"
+                    name = cached.get("name") or str(cached.get("sender_id") or "")
+                    sender_id = cached.get("sender_id") or ""
+                    msg = (
+                        "🗑 پیام حذف شد\n\n"
+                        f"از: {name} ({sender_id})\n"
+                        f"چت: {chat_id}\n\n"
+                        f"متن:\n{text}"
+                    )
+                    try:
+                        await self.client.send_message('me', msg)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        @c.on(events.MessageEdited(incoming=True))
+        async def on_message_edited(event):
+            try:
+                uid = self.user_id
+                if not self.db.is_on(uid, "save_edit"):
+                    return
+                if not event.is_private:
+                    return
+                sender = await event.get_sender()
+                name = getattr(sender, 'first_name', '') or str(getattr(sender, 'id', ''))
+                sender_id = getattr(sender, 'id', '')
+                old = self._msg_cache.get((event.chat_id, event.id), {})
+                old_text = old.get("text") or "(نامشخص)"
+                new_text = (event.raw_text or "")[:500]
+                # update cache
+                self._msg_cache[(event.chat_id, event.id)] = {
+                    "text": new_text,
+                    "sender_id": sender_id,
+                    "chat_id": event.chat_id,
+                    "ts": time.time(),
+                    "name": name,
+                }
+                msg = (
+                    "✏️ پیام ادیت شد\n\n"
+                    f"از: {name} ({sender_id})\n"
+                    f"چت: {event.chat_id}\n\n"
+                    f"قبل:\n{old_text}\n\n"
+                    f"بعد:\n{new_text}"
+                )
+                try:
+                    await self.client.send_message('me', msg)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
         @c.on(events.NewMessage(outgoing=True))
         async def msg_font_handler(event):
             try:
@@ -665,7 +1033,9 @@ class UserbotInstance:
                 # skip commands
                 if lower.startswith(('.', '/')):
                     return
-                if lower in ('id', 'راهنما', 'پنل', 'اطلاعات', 'وضعیت ساعت', 'بلاک', 'آن بلاک', 'آنبلاک', 'انلاک'):
+                if lower in ('id', 'راهنما', 'پنل', 'اطلاعات', 'وضعیت ساعت', 'بلاک', 'آن بلاک', 'آنبلاک', 'انلاک',
+                             'سکوت', 'حذف سکوت', 'پاکسازی', 'دشمن', 'حذف دشمن', 'لیست دشمن', 'دوست', 'حذف دوست', 'لیست دوست',
+                             'کپی پروفایل', 'ریست پروفایل'):
                     return
                 if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                     return

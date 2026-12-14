@@ -773,8 +773,6 @@ SECTIONS: List[Tuple[str, str, List[Tuple[str, str, str]]]] = [
         ("کپی پروفایل", "copyprofile_commands", "menu"),
         ("ساعت اسم", "name_clock_commands", "menu"),
         ("ساعت بیو", "bio_clock_commands", "menu"),
-        ("فونت اسم", "set_name_commands", "menu"),
-        ("فونت بیو", "set_bio_commands", "menu"),
         ("فونت پیام", "font_commands", "menu"),
         ("عضویت اجباری پیوی", "force_join_commands", "menu"),
         ("ایموجی پریمیوم", "premium_emoji_commands", "menu"),
