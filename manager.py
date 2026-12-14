@@ -13,6 +13,8 @@ from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateProfileRequest, UpdateStatusRequest
 from telethon.tl.functions.contacts import ResolveUsernameRequest
+from telethon.tl.functions.messages import SendReactionRequest
+from telethon.tl.types import ReactionEmoji
 
 from config import API_ID, API_HASH, BOT_USERNAME
 from db import Database
@@ -206,6 +208,21 @@ class UserbotInstance:
                             await asyncio.sleep(1)
                     except Exception:
                         pass
+
+                # Auto reaction
+                if self.db.is_on(uid, "auto_reaction"):
+                    emoji = (self.db.get_setting(uid, "reaction_emoji", "") or "").strip()
+                    if emoji:
+                        try:
+                            await event.client(SendReactionRequest(
+                                peer=event.chat_id,
+                                msg_id=event.id,
+                                reaction=[ReactionEmoji(emoticon=emoji)],
+                                big=False,
+                                add_to_recent=False
+                            ))
+                        except Exception as e:
+                            log.debug("auto_reaction failed: %s", e)
             except Exception:
                 pass
 

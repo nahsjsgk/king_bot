@@ -124,6 +124,10 @@ class SelfActivate(StatesGroup):
     waiting_password = State()
 
 
+class ReactionSetup(StatesGroup):
+    waiting_emoji = State()
+
+
 # ---------- helpers ----------
 def fmt_expiry(ts: Optional[int]) -> str:
     if not ts:
@@ -789,7 +793,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "banner_commands": {"title":"بنر خودکار","text":f"بنر خودکار\n\nوضعیت: {on_off_fa(owner_id,'banner')}","buttons":[[(f"بنر خودکار: {on_off_label(owner_id,'banner')}",f"toggle:banner:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "custom_auto_commands": {"title":"خودکار دلخواه","text":"خودکار دلخواه\n\nتنظیم پیام/اکشن خودکار سفارشی.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "first_comment_commands": {"title":"کامنت اول","text":f"کامنت اول\n\nوضعیت: {on_off_fa(owner_id,'first_comment')}","buttons":[[(f"کامنت اول: {on_off_label(owner_id,'first_comment')}",f"toggle:first_comment:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "reaction_commands": {"title":"ریکت خودکار","text":f"ریکت خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_reaction')}","buttons":[[(f"ریکت خودکار: {on_off_label(owner_id,'auto_reaction')}",f"toggle:auto_reaction:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "reaction_commands": {"title":"ریکت خودکار","text":f"ریکت خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_reaction')}\nایموجی: {db.get_setting(owner_id, 'reaction_emoji', '') or 'تنظیم نشده'}","buttons":[[(f"ریکت خودکار: {on_off_label(owner_id,'auto_reaction')}",f"toggle:auto_reaction:{owner_id}")],[("تغییر ایموجی",f"set_reaction_emoji:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "calculator_commands": {"title":"ماشین حساب","text":"ماشین حساب\n\nاستفاده:\nحساب 2+2*5","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "voice_convert": {"title":"تبدیل متن به ویس","text":"تبدیل متن به ویس\n\nریپلای روی متن و بزن: ویس","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "font_commands": {"title":"فونت پیام","text":f"فونت پیام\n\nوضعیت: {on_off_fa(owner_id,'font_mode')}\n\nفونت‌های تزئینی برای پیام‌ها.","buttons":[[(f"فونت پیام: {on_off_label(owner_id,'font_mode')}",f"toggle:font_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -1068,8 +1072,23 @@ async def cb_account_info_panel(call: CallbackQuery):
     await call.answer()
 
 
+@router.callback_query(F.data.startswith("set_reaction_emoji:"))
+async def cb_set_reaction_emoji(call: CallbackQuery, state: FSMContext):
+    owner_id = int(call.data.split(":", 1)[1])
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    await state.set_state(ReactionSetup.waiting_emoji)
+    await state.update_data(owner_id=owner_id)
+    await call.answer()
+    try:
+        await call.bot.send_message(owner_id, "ایموجی ری‌اکشن رو بفرست (مثلاً ❤️ یا 🔥).\nبرای لغو /cancel بزن.")
+    except Exception:
+        pass
+
+
 @router.callback_query(F.data.startswith("toggle:"))
-async def cb_toggle(call: CallbackQuery):
+async def cb_toggle(call: CallbackQuery, state: FSMContext):
     try:
         _, setting, uid_s = call.data.split(":", 2)
         owner_id = int(uid_s)
@@ -1080,6 +1099,28 @@ async def cb_toggle(call: CallbackQuery):
         await call.answer("این پنل برای شما نیست.", alert=True)
         return
     new_state = db.toggle_setting(owner_id, setting)
+
+    # Special: auto_reaction asks for emoji when enabled
+    if setting == "auto_reaction" and new_state:
+        await call.answer("روشن شد — ایموجی رو بفرست")
+        menu_key = find_menu_for_toggle(setting)
+        if menu_key:
+            text, markup = build_submenu(owner_id, menu_key)
+            try:
+                if call.inline_message_id:
+                    await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+                else:
+                    await call.message.edit_text(text, reply_markup=markup)
+            except Exception:
+                pass
+        await state.set_state(ReactionSetup.waiting_emoji)
+        await state.update_data(owner_id=owner_id)
+        try:
+            await call.bot.send_message(owner_id, "ایموجی ری‌اکشن رو بفرست (مثلاً ❤️ یا 🔥).\nبرای لغو /cancel بزن.")
+        except Exception:
+            pass
+        return
+
     await call.answer("روشن شد" if new_state else "خاموش شد")
     menu_key = find_menu_for_toggle(setting)
     if menu_key:
@@ -1159,6 +1200,23 @@ async def cmd_set_panel_photo(message: Message):
         return
     _panel_photo_cache["file_id"] = photo
     await message.answer("✅ عکس پنل برای حالت inline ذخیره شد.")
+
+
+@router.message(ReactionSetup.waiting_emoji)
+async def reaction_emoji_receive(message: Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text.lower() in ("/cancel", "لغو"):
+        await state.clear()
+        await message.answer("لغو شد.")
+        return
+    # take first emoji/char token
+    emoji = text.split()[0] if text else ""
+    if not emoji:
+        await message.answer("یک ایموجی بفرست.")
+        return
+    db.set_setting(message.from_user.id, "reaction_emoji", emoji)
+    await state.clear()
+    await message.answer(f"✅ ری‌اکشن خودکار روشن شد. ایموجی: {emoji}")
 
 
 @router.message()
