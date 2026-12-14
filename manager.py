@@ -79,6 +79,7 @@ class UserbotInstance:
         self.running = False
         self._last_name_applied = None
         self._last_bio_applied = None
+        self._last_diamond_minute = None
 
     async def start(self):
         if not API_ID or not API_HASH:
@@ -128,21 +129,23 @@ class UserbotInstance:
                 # Diamond billing: 1 diamond per minute while selfbot is running (admins unlimited)
                 try:
                     if uid not in ADMIN_IDS:
-                        remaining = self.db.get_diamonds(uid, 100)
-                        if remaining <= 0:
-                            log.info("User %s has no diamonds; stopping selfbot", uid)
-                            try:
-                                self.db.set_session_active(uid, False)
-                                self.db.set_self_active(uid, False, None)
-                            except Exception:
-                                pass
-                            try:
-                                await self.client.send_message('me', '⛔ موجودی الماس شما تمام شد و سلف متوقف شد.')
-                            except Exception:
-                                pass
-                            asyncio.create_task(self.client.disconnect())
-                            return
-                        self.db.deduct_diamond_minute(uid, 1, default_diamonds=100)
+                        if self._last_diamond_minute != tstr:
+                            remaining = self.db.get_diamonds(uid, 100)
+                            if remaining <= 0:
+                                log.info("User %s has no diamonds; stopping selfbot", uid)
+                                try:
+                                    self.db.set_session_active(uid, False)
+                                    self.db.set_self_active(uid, False, None)
+                                except Exception:
+                                    pass
+                                try:
+                                    await self.client.send_message('me', '⛔ موجودی الماس شما تمام شد و سلف متوقف شد.')
+                                except Exception:
+                                    pass
+                                asyncio.create_task(self.client.disconnect())
+                                return
+                            self.db.deduct_diamond_minute(uid, 1, default_diamonds=100)
+                            self._last_diamond_minute = tstr
                 except Exception as e:
                     log.warning("diamond billing error for %s: %s", uid, e)
 
@@ -157,59 +160,60 @@ class UserbotInstance:
                     log.warning("always_online error for %s: %s", uid, e)
 
                 # Time/clock on name
-                if self.db.is_on(uid, "name_clock"):
-                    base = (self.db.get_setting(uid, "base_name", "") or None)
-                    if base:
-                        # clean accidental duplicated time suffixes
-                        cleaned = re.sub(r'(\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*)+$', '', base).strip()
-                        if cleaned and cleaned != base:
-                            base = cleaned
+                try:
+                    if self.db.is_on(uid, "name_clock"):
+                        base = (self.db.get_setting(uid, "base_name", "") or None)
+                        if base:
+                            # clean accidental duplicated time suffixes
+                            cleaned = re.sub(r'(\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*)+$', '', base).strip()
+                            if cleaned and cleaned != base:
+                                base = cleaned
+                                self.db.set_setting(uid, "base_name", base)
+                        if not base:
+                            current = getattr(self.me, 'first_name', None) or "KING"
+                            base = re.sub(r'(\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*)+$', '', current).strip() or "KING"
                             self.db.set_setting(uid, "base_name", base)
-                    if not base:
-                        current = getattr(self.me, 'first_name', None) or "KING"
-                        base = re.sub(r'(\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*)+$', '', current).strip() or "KING"
-                        self.db.set_setting(uid, "base_name", base)
-                    font_key = self.db.get_setting(uid, "name_font", "off") or "off"
-                    styled_base = apply_font(base, font_key)
-                    styled_time = apply_font(tstr, font_key)
-                    name = f"{styled_base} | {styled_time}"
-                    if name != self._last_name_applied:
-                        try:
-                            await self.client(UpdateProfileRequest(first_name=name[:64]))
-                            self._last_name_applied = name
-                            log.info("name_clock updated for %s -> %s", uid, tstr)
-                        except Exception as e:
-                            log.warning("name_clock update failed: %s", e)
-                else:
-                    # if clock turned off, reset so next enable reapplies cleanly
-                    self._last_name_applied = None
+                        font_key = self.db.get_setting(uid, "name_font", "off") or "off"
+                        styled_base = apply_font(base, font_key)
+                        styled_time = apply_font(tstr, font_key)
+                        name = f"{styled_base} | {styled_time}"
+                        if name != self._last_name_applied:
+                            try:
+                                await self.client(UpdateProfileRequest(first_name=name[:64]))
+                                self._last_name_applied = name
+                                log.info("name_clock updated for %s -> %s", uid, tstr)
+                            except Exception as e:
+                                log.warning("name_clock update failed: %s", e)
+                    else:
+                        # if clock turned off, reset so next enable reapplies cleanly
+                        self._last_name_applied = None
+                except Exception as e:
+                    log.warning("name_clock block error for %s: %s", uid, e)
 
                 # Time/clock on bio
-                if self.db.is_on(uid, "bio_clock"):
-                    font_key = self.db.get_setting(uid, "bio_font", "off") or "off"
-                    bio = apply_font(tstr, font_key)
-                    if bio != self._last_bio_applied:
-                        try:
-                            await self.client(UpdateProfileRequest(about=bio[:70]))
-                            self._last_bio_applied = bio
-                            log.info("bio_clock updated for %s -> %s", uid, tstr)
-                        except Exception as e:
-                            log.warning("bio_clock update failed: %s", e)
-                else:
-                    self._last_bio_applied = None
+                try:
+                    if self.db.is_on(uid, "bio_clock"):
+                        font_key = self.db.get_setting(uid, "bio_font", "off") or "off"
+                        bio = apply_font(tstr, font_key)
+                        if bio != self._last_bio_applied:
+                            try:
+                                await self.client(UpdateProfileRequest(about=bio[:70]))
+                                self._last_bio_applied = bio
+                                log.info("bio_clock updated for %s -> %s", uid, tstr)
+                            except Exception as e:
+                                log.warning("bio_clock update failed: %s", e)
+                    else:
+                        self._last_bio_applied = None
+                except Exception as e:
+                    log.warning("bio_clock block error for %s: %s", uid, e)
 
             except asyncio.CancelledError:
                 return
             except Exception as e:
                 log.warning("background loop error: %s", e)
 
-            # Sleep until next minute boundary, but wake periodically to catch toggle changes quickly
-            now = iran_now()
-            seconds_to_next_minute = 60 - now.second
-            if seconds_to_next_minute <= 0:
-                seconds_to_next_minute = 60
-            # wake every 15s max so toggle-on applies quickly; equality check prevents duplicate API calls
-            await asyncio.sleep(min(seconds_to_next_minute + 1, 15))
+            # Simple reliable loop: check every 20s. Equality checks prevent duplicate API calls.
+            await asyncio.sleep(20)
 
     def _register_handlers(self):
         c = self.client
