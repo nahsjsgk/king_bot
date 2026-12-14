@@ -1054,7 +1054,21 @@ def submenu_def(owner_id: int, key: str) -> Dict:
     d = {"title": key, "text": f"بخش {key}", "buttons": [[("بازگشت", f"cmds_back:{owner_id}")]]}
     defs = {
         "user_mute": {"title":"سکوت کاربران","text":"سکوت کاربران\n\nهر کاربری که سکوت بشه، نمی‌تونه در پیوی بهت پیام بده (پیام‌هاش حذف میشه).\n\nبرای سکوت کردن روی پیام کاربر ریپلای کن و بزن: سکوت\nبرای حذف از سکوت: حذف سکوت","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "lock_pv_commands": {"title":"قفل پیوی","text":f"قفل پیوی\n\nوضعیت قفل کامل: {on_off_fa(owner_id,'pv_lock_all')}\n\nاگه «قفل کامل» فعال باشه، هر کسی که پیام بده بلاک/محدود میشه (بسته به تنظیم).","buttons":[[(f"قفل کامل: {on_off_label(owner_id,'pv_lock_all')}",f"toggle:pv_lock_all:{owner_id}")],[(f"حذف پیام هنگام قفل: {on_off_label(owner_id,'pv_lock_delete')}",f"toggle:pv_lock_delete:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "lock_pv_commands": {
+            "title":"قفل پیوی",
+            "text":(
+                "قفل پیوی\n\n"
+                f"وضعیت قفل کامل: {on_off_fa(owner_id,'pv_lock_all')}\n"
+                f"حذف پیام هنگام قفل: {'✓ روشن' if db.get_setting(owner_id,'pv_lock_delete','on')=='on' else '✗ خاموش'}\n\n"
+                "وقتی قفل کامل روشنه، پیام‌های پیوی افراد حذف میشه.\n"
+                "(برای اینکه کار کنه، قفل کامل رو روشن کن.)"
+            ),
+            "buttons":[
+                [(f"قفل کامل: {on_off_label(owner_id,'pv_lock_all')}", f"toggle:pv_lock_all:{owner_id}")],
+                [(f"حذف پیام هنگام قفل: {'✓ ᴏɴ' if db.get_setting(owner_id,'pv_lock_delete','on')=='on' else '✗ ᴏꜰꜰ'}", f"toggle:pv_lock_delete:{owner_id}")],
+                [("بازگشت", f"cmds_back:{owner_id}")],
+            ]
+        },
         "auto_seen_commands": {"title":"سین خودکار","text":("سین خودکار\n\nپیام‌های دریافتی شما به صورت خودکار سین می‌شوند. برای هر جا می‌توانی جداگانه روشن یا خاموشش کنی.\n\nوضعیت فعلی:\n"+f"چنل‌ها: {on_off_fa(owner_id,'seen_ch')}\n"+f"گروه‌ها: {on_off_fa(owner_id,'seen_gr')}\n"+f"پیوی‌ها: {on_off_fa(owner_id,'seen_pv')}\n"+f"ربات‌ها: {on_off_fa(owner_id,'seen_bot')}"),"buttons":[[(f"سین چنل‌ها: {on_off_label(owner_id,'seen_ch')}",f"toggle:seen_ch:{owner_id}"),(f"سین گروه‌ها: {on_off_label(owner_id,'seen_gr')}",f"toggle:seen_gr:{owner_id}")],[(f"سین پیوی‌ها: {on_off_label(owner_id,'seen_pv')}",f"toggle:seen_pv:{owner_id}"),(f"سین ربات‌ها: {on_off_label(owner_id,'seen_bot')}",f"toggle:seen_bot:{owner_id}")],[("روشن کردن همه",f"seen_all:on:{owner_id}"),("خاموش کردن همه",f"seen_all:off:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "save_message_commands": {"title":"ذخیره پیام","text":("ذخیره پیام\n\nپیام‌هایی که در پیوی پاک/ادیت می‌شوند را ذخیره کن.\n\n"+f"ذخیره پیام پاک‌شده: {on_off_fa(owner_id,'save_del')}\n"+f"ذخیره پیام ادیت‌شده: {on_off_fa(owner_id,'save_edit')}\n"+f"ذخیره مدیا: {on_off_fa(owner_id,'save_media')}"),"buttons":[[(f"پیام پاک‌شده: {on_off_label(owner_id,'save_del')}",f"toggle:save_del:{owner_id}")],[(f"پیام ادیت‌شده: {on_off_label(owner_id,'save_edit')}",f"toggle:save_edit:{owner_id}")],[(f"ذخیره مدیا: {on_off_label(owner_id,'save_media')}",f"toggle:save_media:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "clear_commands": {"title":"پاکسازی","text":"پاکسازی\n\nتاریخچه چت پیوی رو به‌صورت کامل پاک کن.\nدر پیوی موردنظر بزن: پاکسازی","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -1584,9 +1598,19 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
         await call.answer("داده نامعتبر", show_alert=True)
         return
     if call.from_user.id != owner_id:
-        await call.answer("این پنل برای شما نیست.", alert=True)
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    new_state = db.toggle_setting(owner_id, setting)
+    # Special default: pv_lock_delete displays as ON when unset
+    if setting == "pv_lock_delete" and db.get_setting(owner_id, "pv_lock_delete", None) is None:
+        db.set_setting(owner_id, "pv_lock_delete", "off")
+        new_state = False
+    else:
+        new_state = db.toggle_setting(owner_id, setting)
+
+    # When PV lock is turned on, default delete-on-lock to ON (if never set)
+    if setting == "pv_lock_all" and new_state:
+        if db.get_setting(owner_id, "pv_lock_delete", None) is None:
+            db.set_setting(owner_id, "pv_lock_delete", "on")
 
     # Special: auto_reaction asks for emoji when enabled
     if setting == "auto_reaction" and new_state:

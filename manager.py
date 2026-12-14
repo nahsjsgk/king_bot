@@ -268,17 +268,32 @@ class UserbotInstance:
                 try:
                     if is_private and (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit")):
                         key = (event.chat_id, event.id)
+                        media_path = None
+                        has_media = bool(getattr(event.message, 'media', None))
+                        if has_media and self.db.is_on(uid, "save_media"):
+                            try:
+                                os.makedirs('/tmp/king_media_cache', exist_ok=True)
+                                media_path = await event.download_media(file=f'/tmp/king_media_cache/{uid}_{event.chat_id}_{event.id}')
+                            except Exception:
+                                media_path = None
                         self._msg_cache[key] = {
                             "text": (event.raw_text or "")[:500],
                             "sender_id": sender_id,
                             "chat_id": event.chat_id,
                             "ts": time.time(),
                             "name": getattr(sender, 'first_name', '') or str(sender_id or ''),
+                            "media_path": media_path,
+                            "has_media": has_media,
                         }
                         self._msg_cache_order.append(key)
                         if len(self._msg_cache_order) > 800:
                             oldk = self._msg_cache_order.pop(0)
-                            self._msg_cache.pop(oldk, None)
+                            oldv = self._msg_cache.pop(oldk, None)
+                            try:
+                                if oldv and oldv.get('media_path') and os.path.exists(oldv['media_path']):
+                                    os.remove(oldv['media_path'])
+                            except Exception:
+                                pass
                 except Exception:
                     pass
 
@@ -298,12 +313,15 @@ class UserbotInstance:
                 if is_private and sender_id and sender_id != uid:
                     try:
                         if self.db.is_on(uid, "pv_lock_all"):
-                            if self.db.is_on(uid, "pv_lock_delete"):
+                            do_delete = self.db.get_setting(uid, "pv_lock_delete", "on") == "on"
+                            if do_delete:
                                 try:
                                     await event.delete()
                                 except Exception:
-                                    pass
-                            # optionally block - keep simple: just ignore
+                                    try:
+                                        await event.client.delete_messages(event.chat_id, [event.id], revoke=False)
+                                    except Exception:
+                                        pass
                             return
                     except Exception:
                         pass
@@ -947,29 +965,51 @@ class UserbotInstance:
                 if not self.db.is_on(uid, "save_del"):
                     return
                 chat_id = event.chat_id
-                if not chat_id:
-                    return
                 # only private chats for now
                 deleted_ids = list(getattr(event, 'deleted_ids', []) or [])
                 if not deleted_ids:
                     return
                 for mid in deleted_ids[:10]:
-                    cached = self._msg_cache.get((chat_id, mid))
+                    cached = None
+                    if chat_id:
+                        cached = self._msg_cache.get((chat_id, mid))
+                    if not cached:
+                        # fallback: search by message id
+                        for k, v in list(self._msg_cache.items()):
+                            if k[1] == mid:
+                                cached = v
+                                chat_id = chat_id or k[0]
+                                break
                     if not cached:
                         continue
-                    text = cached.get("text") or "(بدون متن/مدیا)"
+                    if not cached:
+                        continue
+                    text = cached.get("text") or "(بدون متن)"
                     name = cached.get("name") or str(cached.get("sender_id") or "")
                     sender_id = cached.get("sender_id") or ""
+                    has_media = cached.get("has_media")
+                    media_note = "\nمدیا: دارد" if has_media else ""
                     msg = (
                         "🗑 پیام حذف شد\n\n"
                         f"از: {name} ({sender_id})\n"
-                        f"چت: {chat_id}\n\n"
+                        f"چت: {chat_id}{media_note}\n\n"
                         f"متن:\n{text}"
                     )
                     try:
-                        await self.client.send_message('me', msg)
+                        media_path = cached.get("media_path")
+                        if media_path and os.path.exists(media_path):
+                            await self.client.send_file('me', media_path, caption=msg[:900])
+                            try:
+                                os.remove(media_path)
+                            except Exception:
+                                pass
+                        else:
+                            await self.client.send_message('me', msg)
                     except Exception:
-                        pass
+                        try:
+                            await self.client.send_message('me', msg)
+                        except Exception:
+                            pass
             except Exception:
                 pass
 
@@ -987,13 +1027,15 @@ class UserbotInstance:
                 old = self._msg_cache.get((event.chat_id, event.id), {})
                 old_text = old.get("text") or "(نامشخص)"
                 new_text = (event.raw_text or "")[:500]
-                # update cache
+                # update cache (preserve media info)
                 self._msg_cache[(event.chat_id, event.id)] = {
                     "text": new_text,
                     "sender_id": sender_id,
                     "chat_id": event.chat_id,
                     "ts": time.time(),
                     "name": name,
+                    "media_path": old.get("media_path"),
+                    "has_media": old.get("has_media") or bool(getattr(event.message, 'media', None)),
                 }
                 msg = (
                     "✏️ پیام ادیت شد\n\n"
