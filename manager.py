@@ -306,7 +306,7 @@ class UserbotInstance:
                                 pass
                             now_ts_v = time.time()
                             last = self._forcejoin_warned.get(sender_id, 0)
-                            if now_ts_v - last > 30:
+                            if now_ts_v - last > 2:
                                 self._forcejoin_warned[sender_id] = now_ts_v
                                 try:
                                     await event.respond(f"⛔️ برای چت کردن اول باید عضو این کانال/گپ بشی:\n{target}\n\nبعد از عضویت دوباره پیام بده.")
