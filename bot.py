@@ -428,27 +428,36 @@ async def _finalize_self_login(message: Message, state: FSMContext, client: Tele
 
     # Start running selfbot instance
     global manager
+    started = False
+    start_err = None
     if manager is not None:
         try:
             await manager.start_for_user(uid, session_string)
+            started = True
         except Exception as e:
+            start_err = e
             log.exception("Failed to start selfbot instance for %s: %s", uid, e)
-            await message.answer(
-                "⚠️ لاگین موفق شد ولی اجرای سلف‌بات با خطا مواجه شد. "
-                f"خطا: <code>{html.escape(str(e))}</code>\n"
-                "ادمین می‌تواند بعداً بررسی کند.",
-                parse_mode=ParseMode.HTML
-            )
 
     await state.clear()
-    await message.answer(
-        "✅ سلف با موفقیت فعال شد!\n\n"
-        f"📱 شماره: <code>{html.escape(phone)}</code>\n"
-        f"👤 اکانت: <code>{tg_id}</code>\n"
-        f"📅 انقضا: {fmt_expiry(expiry)}\n\n"
-        "حالا در هر چتی دستور <code>.پنل</code> را بفرست.",
-        parse_mode=ParseMode.HTML
-    )
+    if started:
+        await message.answer(
+            "✅ سلف با موفقیت فعال شد و اجرا شد!\n\n"
+            f"📱 شماره: <code>{html.escape(phone)}</code>\n"
+            f"👤 اکانت: <code>{tg_id}</code>\n"
+            f"📅 انقضا: {fmt_expiry(expiry)}\n\n"
+            "حالا در هر چتی دستور <code>.پنل</code> را بفرست.",
+            parse_mode=ParseMode.HTML
+        )
+    else:
+        await message.answer(
+            "⚠️ لاگین تلگرام موفق شد و سشن ذخیره شد، اما اجرای سلف‌بات با خطا مواجه شد.\n\n"
+            f"📱 شماره: <code>{html.escape(phone)}</code>\n"
+            f"👤 اکانت: <code>{tg_id}</code>\n"
+            f"📅 انقضا: {fmt_expiry(expiry)}\n\n"
+            f"خطا: <code>{html.escape(str(start_err) if start_err else 'manager not ready')}</code>\n\n"
+            "بعد از Deploy/Restart دوباره تلاش کن یا وضعیت سلف را چک کن.",
+            parse_mode=ParseMode.HTML
+        )
 
 
 @router.message(SelfActivate.waiting_code)

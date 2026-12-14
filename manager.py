@@ -196,13 +196,13 @@ class UserbotInstance:
             except Exception as e:
                 log.debug("background loop error: %s", e)
 
-            # Sleep until next minute boundary (Iran time) for precise clock updates
+            # Sleep until next minute boundary, but wake periodically to catch toggle changes quickly
             now = iran_now()
             seconds_to_next_minute = 60 - now.second
             if seconds_to_next_minute <= 0:
                 seconds_to_next_minute = 60
-            # wake a bit after minute change
-            await asyncio.sleep(seconds_to_next_minute + 2)
+            # wake every 15s max so toggle-on applies quickly; equality check prevents duplicate API calls
+            await asyncio.sleep(min(seconds_to_next_minute + 1, 15))
 
     def _register_handlers(self):
         c = self.client
