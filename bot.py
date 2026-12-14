@@ -26,6 +26,7 @@ from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, P
 
 from config import BOT_TOKEN, ADMIN_IDS, BRAND_NAME, CHANNEL_SOON_TEXT, CHANNEL_URL, CHANNEL_TITLE, API_ID, API_HASH, PANEL_TITLE, PANEL_IMAGE_URL, PANEL_IMAGE_PATH
 from db import Database, now_ts
+from fonts import FONT_LIST, apply_font, font_preview, FONT_LABELS
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("king")
@@ -127,6 +128,14 @@ class SelfActivate(StatesGroup):
 
 class ReactionSetup(StatesGroup):
     waiting_emoji = State()
+
+
+class NameSetup(StatesGroup):
+    waiting_name = State()
+
+
+class BioSetup(StatesGroup):
+    waiting_bio = State()
 
 
 # ---------- helpers ----------
@@ -699,6 +708,7 @@ SECTIONS: List[Tuple[str, str, List[Tuple[str, str, str]]]] = [
         ("ساعت بیو", "bio_clock_commands", "menu"),
         ("ست اسم", "set_name_commands", "menu"),
         ("ست بیو", "set_bio_commands", "menu"),
+        ("فونت پیام", "font_commands", "menu"),
         ("عضویت اجباری پیوی", "force_join_commands", "menu"),
         ("ایموجی پریمیوم", "premium_emoji_commands", "menu"),
         ("فضولها", "snoop_list", "menu"),
@@ -772,7 +782,149 @@ SECTIONS: List[Tuple[str, str, List[Tuple[str, str, str]]]] = [
 SECTION_MAP = {s[1]: s for s in SECTIONS}
 
 
+def _font_menu_text(owner_id: int, target: str, title: str) -> str:
+    # target: name / bio / msg
+    if target == "name":
+        current = db.get_setting(owner_id, "name_font", "off") or "off"
+        base = db.get_setting(owner_id, "base_name", "") or "(تنظیم نشده)"
+        sample = apply_font("King", current) if current != "off" else "King"
+        return f"{title}\n\nاسم فعلی: {base}\nفونت فعلی: {FONT_LABELS.get(current, 'خاموش')}\nنمونه: {sample}"
+    if target == "bio":
+        current = db.get_setting(owner_id, "bio_font", "off") or "off"
+        base = db.get_setting(owner_id, "base_bio", "") or "(تنظیم نشده)"
+        sample = apply_font("King Bio", current) if current != "off" else "King Bio"
+        return f"{title}\n\nبیو فعلی: {base[:60]}\nفونت فعلی: {FONT_LABELS.get(current, 'خاموش')}\nنمونه: {sample}"
+    # msg
+    current = db.get_setting(owner_id, "msg_font", "off") or "off"
+    sample = apply_font("Hello King 2026", current) if current != "off" else "Hello King 2026"
+    status = on_off_fa(owner_id, "msg_font_on") if False else ("روشن" if (db.get_setting(owner_id,'msg_font_on','off')=='on') else "خاموش")
+    return f"{title}\n\nوضعیت: {status}\nفونت فعلی: {FONT_LABELS.get(current, 'خاموش')}\nنمونه: {sample}"
+
+
+def _font_menu_buttons(owner_id: int, target: str, back_cb: str) -> List[List[Tuple[str,str]]]:
+    rows: List[List[Tuple[str,str]]] = []
+    # toggle for msg font mode
+    if target == "msg":
+        is_on_msg = db.get_setting(owner_id, "msg_font_on", "off") == "on"
+        label = f"فونت پیام: {'✓ ᴏɴ' if is_on_msg else '✗ ᴏꜰꜰ'}"
+        rows.append([(label, f"toggle:msg_font_on:{owner_id}")])
+    # font choices
+    cur_key = {"name":"name_font","bio":"bio_font","msg":"msg_font"}[target]
+    current = db.get_setting(owner_id, cur_key, "off") or "off"
+    row: List[Tuple[str,str]] = []
+    for key, lbl in FONT_LIST:
+        mark = "✓ " if current == key else ""
+        row.append((f"{mark}{font_preview(key, lbl)}", f"fn:{target}:{key}:{owner_id}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    # off button
+    off_mark = "✓ " if current == "off" else ""
+    rows.append([(f"{off_mark}خاموش (بدون فونت)", f"fn:{target}:off:{owner_id}")])
+    rows.append([("بازگشت", back_cb)])
+    return rows
+
+
 def submenu_def(owner_id: int, key: str) -> Dict:
+    # Special dynamic menus
+    if key == "set_name_commands":
+        base = db.get_setting(owner_id, "base_name", "") or "(تنظیم نشده)"
+        nf = db.get_setting(owner_id, "name_font", "off") or "off"
+        text = (
+            "ست اسم\n\n"
+            f"اسم فعلی: {base}\n"
+            f"فونت اسم: {FONT_LABELS.get(nf, 'خاموش')}\n"
+            f"نمونه: {apply_font(base if base != '(تنظیم نشده)' else 'King', nf)}\n\n"
+            "از دکمه‌ها استفاده کن یا تو سلف بنویس: اسم <نام>"
+        )
+        return {
+            "title":"ست اسم","text":text,
+            "buttons":[
+                [("✏️ تنظیم اسم", f"snp:{owner_id}")],
+                [("🎨 فونت اسم", f"name_font_menu:{owner_id}")],
+                [("بازگشت", f"cmds_back:{owner_id}")],
+            ]
+        }
+    if key == "set_bio_commands":
+        base = db.get_setting(owner_id, "base_bio", "") or "(تنظیم نشده)"
+        bf = db.get_setting(owner_id, "bio_font", "off") or "off"
+        text = (
+            "ست بیو\n\n"
+            f"بیو فعلی: {base[:60]}\n"
+            f"فونت بیو: {FONT_LABELS.get(bf, 'خاموش')}\n"
+            f"نمونه: {apply_font((base if base != '(تنظیم نشده)' else 'King Bio')[:20], bf)}\n\n"
+            "از دکمه‌ها استفاده کن یا تو سلف بنویس: بیو <متن>"
+        )
+        return {
+            "title":"ست بیو","text":text,
+            "buttons":[
+                [("✏️ تنظیم بیو", f"sbp:{owner_id}")],
+                [("🎨 فونت بیو", f"bio_font_menu:{owner_id}")],
+                [("بازگشت", f"cmds_back:{owner_id}")],
+            ]
+        }
+    if key == "name_clock_commands":
+        nf = db.get_setting(owner_id, "name_font", "off") or "off"
+        base = db.get_setting(owner_id, "base_name", "") or "(پیش‌فرض)"
+        text = (
+            f"ساعت اسم\n\nوضعیت: {on_off_fa(owner_id,'name_clock')}\n"
+            f"اسم پایه: {base}\n"
+            f"فونت اسم: {FONT_LABELS.get(nf, 'خاموش')}\n"
+            f"نمونه: {apply_font('King', nf) if nf!='off' else 'King'} | 12:00\n\n"
+            "نمایش ساعت کنار اسم پروفایل."
+        )
+        return {
+            "title":"ساعت اسم","text":text,
+            "buttons":[
+                [(f"ساعت اسم: {on_off_label(owner_id,'name_clock')}", f"toggle:name_clock:{owner_id}")],
+                [("✏️ تنظیم اسم پایه", f"snp:{owner_id}"), ("🎨 فونت اسم", f"name_font_menu:{owner_id}")],
+                [("بازگشت", f"cmds_back:{owner_id}")],
+            ]
+        }
+    if key == "bio_clock_commands":
+        bf = db.get_setting(owner_id, "bio_font", "off") or "off"
+        text = (
+            f"ساعت بیو\n\nوضعیت: {on_off_fa(owner_id,'bio_clock')}\n"
+            f"فونت بیو: {FONT_LABELS.get(bf, 'خاموش')}\n"
+            f"نمونه: {apply_font('King', bf) if bf!='off' else 'King'} | 12:00\n\n"
+            "نمایش ساعت در بیوگرافی (فقط زمان)."
+        )
+        return {
+            "title":"ساعت بیو","text":text,
+            "buttons":[
+                [(f"ساعت بیو: {on_off_label(owner_id,'bio_clock')}", f"toggle:bio_clock:{owner_id}")],
+                [("🎨 فونت بیو", f"bio_font_menu:{owner_id}")],
+                [("بازگشت", f"cmds_back:{owner_id}")],
+            ]
+        }
+    if key == "font_commands":
+        # message font menu
+        mf = db.get_setting(owner_id, "msg_font", "off") or "off"
+        is_on_msg = db.get_setting(owner_id, "msg_font_on", "off") == "on"
+        text = (
+            "فونت پیام\n\n"
+            f"وضعیت: {'✓ روشن' if is_on_msg else '✗ خاموش'}\n"
+            f"فونت فعلی: {FONT_LABELS.get(mf, 'خاموش')}\n"
+            f"نمونه: {apply_font('Hello King 2026', mf)}\n\n"
+            "وقتی روشن باشه، پیام‌هات تو هر چتی سریع به فونت انتخابی ادیت میشن."
+        )
+        return {
+            "title":"فونت پیام","text":text,
+            "buttons": _font_menu_buttons(owner_id, "msg", f"cmds_back:{owner_id}")
+        }
+    if key == "name_font_menu":
+        return {
+            "title":"فونت اسم","text": _font_menu_text(owner_id, "name", "🎨 فونت اسم"),
+            "buttons": _font_menu_buttons(owner_id, "name", f"set_name_commands:{owner_id}")
+        }
+    if key == "bio_font_menu":
+        return {
+            "title":"فونت بیو","text": _font_menu_text(owner_id, "bio", "🎨 فونت بیو"),
+            "buttons": _font_menu_buttons(owner_id, "bio", f"set_bio_commands:{owner_id}")
+        }
+
     d = {"title": key, "text": f"بخش {key}", "buttons": [[("بازگشت", f"cmds_back:{owner_id}")]]}
     defs = {
         "user_mute": {"title":"سکوت کاربران","text":"سکوت کاربران\n\nهر کاربری که سکوت بشه، نمی‌تونه در پیوی بهت پیام بده (پیام‌هاش حذف میشه).\n\nبرای سکوت کردن روی پیام کاربر ریپلای کن و بزن: سکوت\nبرای حذف از سکوت: حذف سکوت","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -924,6 +1076,7 @@ def build_account_info(owner_id: int) -> Tuple[str, InlineKeyboardMarkup]:
 
 def find_menu_for_toggle(setting: str) -> Optional[str]:
     mapping = {
+        "msg_font_on":"font_commands",
         "pv_lock_all":"lock_pv_commands","pv_lock_delete":"lock_pv_commands",
         "seen_ch":"auto_seen_commands","seen_gr":"auto_seen_commands","seen_pv":"auto_seen_commands","seen_bot":"auto_seen_commands",
         "save_del":"save_message_commands","save_edit":"save_message_commands","save_media":"save_message_commands",
@@ -1099,6 +1252,128 @@ async def cb_set_reaction_emoji(call: CallbackQuery, state: FSMContext):
         pass
 
 
+@router.callback_query(F.data.startswith("fn:"))
+async def cb_set_font(call: CallbackQuery):
+    # fn:<target>:<font>:<owner_id>
+    try:
+        _, target, font_key, uid_s = call.data.split(":", 3)
+        owner_id = int(uid_s)
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    if target not in ("name", "bio", "msg"):
+        await call.answer("نامعتبر", show_alert=True)
+        return
+    key_map = {"name": "name_font", "bio": "bio_font", "msg": "msg_font"}
+    db.set_setting(owner_id, key_map[target], font_key)
+
+    # Apply immediately when possible (and when not overridden by clock)
+    applied_note = ""
+    if target == "name" and manager is not None and not db.is_on(owner_id, "name_clock"):
+        base = (db.get_setting(owner_id, "base_name", "") or "").strip()
+        if base:
+            try:
+                ok, _msg = await manager.apply_name(owner_id, base)
+                if ok:
+                    applied_note = " و اعمال شد"
+            except Exception:
+                pass
+    if target == "bio" and manager is not None and not db.is_on(owner_id, "bio_clock"):
+        base = (db.get_setting(owner_id, "base_bio", "") or "").strip()
+        if base:
+            try:
+                ok, _msg = await manager.apply_bio(owner_id, base)
+                if ok:
+                    applied_note = " و اعمال شد"
+            except Exception:
+                pass
+
+    await call.answer(f"فونت تنظیم شد{applied_note} ✅")
+
+    # refresh menu
+    if target == "msg":
+        menu_key = "font_commands"
+    elif target == "name":
+        menu_key = "name_font_menu"
+    else:
+        menu_key = "bio_font_menu"
+    text, markup = build_submenu(owner_id, menu_key)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("name_font_menu:"))
+async def cb_name_font_menu(call: CallbackQuery):
+    owner_id = int(call.data.split(":", 1)[1])
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    text, markup = build_submenu(owner_id, "name_font_menu")
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("bio_font_menu:"))
+async def cb_bio_font_menu(call: CallbackQuery):
+    owner_id = int(call.data.split(":", 1)[1])
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    text, markup = build_submenu(owner_id, "bio_font_menu")
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        else:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("snp:"))
+async def cb_set_name_prompt(call: CallbackQuery, state: FSMContext):
+    owner_id = int(call.data.split(":", 1)[1])
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    await state.set_state(NameSetup.waiting_name)
+    await state.update_data(owner_id=owner_id)
+    await call.answer()
+    try:
+        await call.bot.send_message(owner_id, "اسم جدید رو بفرست.\nبرای لغو /cancel بزن.")
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("sbp:"))
+async def cb_set_bio_prompt(call: CallbackQuery, state: FSMContext):
+    owner_id = int(call.data.split(":", 1)[1])
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    await state.set_state(BioSetup.waiting_bio)
+    await state.update_data(owner_id=owner_id)
+    await call.answer()
+    try:
+        await call.bot.send_message(owner_id, "بیو جدید رو بفرست.\nبرای لغو /cancel بزن.")
+    except Exception:
+        pass
+
+
 @router.callback_query(F.data.startswith("toggle:"))
 async def cb_toggle(call: CallbackQuery, state: FSMContext):
     try:
@@ -1212,6 +1487,50 @@ async def cmd_set_panel_photo(message: Message):
         return
     _panel_photo_cache["file_id"] = photo
     await message.answer("✅ عکس پنل برای حالت inline ذخیره شد.")
+
+
+@router.message(NameSetup.waiting_name)
+async def name_setup_receive(message: Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text.lower() in ("/cancel", "لغو"):
+        await state.clear()
+        await message.answer("لغو شد.")
+        return
+    if not text:
+        await message.answer("اسم خالیه. یه اسم بفرست.")
+        return
+    uid = message.from_user.id
+    db.ensure_user(uid, message.from_user.full_name or "", message.from_user.username or "")
+    if manager is None:
+        db.set_setting(uid, "base_name", text[:64])
+        await state.clear()
+        await message.answer("✅ اسم ذخیره شد (سلف فعال نیست).")
+        return
+    ok, msg = await manager.apply_name(uid, text)
+    await state.clear()
+    await message.answer(("✅ " if ok else "❌ ") + msg)
+
+
+@router.message(BioSetup.waiting_bio)
+async def bio_setup_receive(message: Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text.lower() in ("/cancel", "لغو"):
+        await state.clear()
+        await message.answer("لغو شد.")
+        return
+    if not text:
+        await message.answer("بیو خالیه. یه متن بفرست.")
+        return
+    uid = message.from_user.id
+    db.ensure_user(uid, message.from_user.full_name or "", message.from_user.username or "")
+    if manager is None:
+        db.set_setting(uid, "base_bio", text[:70])
+        await state.clear()
+        await message.answer("✅ بیو ذخیره شد (سلف فعال نیست).")
+        return
+    ok, msg = await manager.apply_bio(uid, text)
+    await state.clear()
+    await message.answer(("✅ " if ok else "❌ ") + msg)
 
 
 @router.message(ReactionSetup.waiting_emoji)

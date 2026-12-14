@@ -18,6 +18,7 @@ from telethon.tl.types import ReactionEmoji
 
 from config import API_ID, API_HASH, BOT_USERNAME, ADMIN_IDS, BOT_TOKEN
 from db import Database
+from fonts import apply_font
 import aiohttp
 
 log = logging.getLogger("king.userbot")
@@ -162,11 +163,9 @@ class UserbotInstance:
                         current = getattr(self.me, 'first_name', None) or "KING"
                         base = re.sub(r'(\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*)+$', '', current).strip() or "KING"
                         self.db.set_setting(uid, "base_name", base)
-                    name = f"{base} | {tstr}"
-                    if self.db.is_on(uid, "bold_name"):
-                        name = stylize_name(name, bold=True)
-                    elif self.db.is_on(uid, "font_name"):
-                        name = stylize_name(name, font=True)
+                    font_key = self.db.get_setting(uid, "name_font", "off") or "off"
+                    styled_base = apply_font(base, font_key)
+                    name = f"{styled_base} | {tstr}"
                     if name != self._last_name_applied:
                         try:
                             await self.client(UpdateProfileRequest(first_name=name[:64]))
@@ -310,10 +309,12 @@ class UserbotInstance:
         async def set_name_cmd(event):
             name = event.pattern_match.group(1).strip()
             try:
-                await event.client(UpdateProfileRequest(first_name=name[:64]))
                 self.db.set_setting(self.user_id, "base_name", name[:64])
+                font_key = self.db.get_setting(self.user_id, "name_font", "off") or "off"
+                display = apply_font(name[:64], font_key)
+                await event.client(UpdateProfileRequest(first_name=display[:64]))
                 self._last_name_applied = None
-                await event.edit(f"✅ اسم به «{name}» تغییر کرد.")
+                await event.edit(f"✅ اسم به «{display}» تغییر کرد.")
             except Exception as e:
                 await event.edit(f"❌ خطا: {e}")
 
@@ -321,10 +322,12 @@ class UserbotInstance:
         async def set_bio_cmd(event):
             bio = event.pattern_match.group(1).strip()
             try:
-                await event.client(UpdateProfileRequest(about=bio[:70]))
                 self.db.set_setting(self.user_id, "base_bio", bio[:70])
+                font_key = self.db.get_setting(self.user_id, "bio_font", "off") or "off"
+                display = apply_font(bio[:70], font_key)
+                await event.client(UpdateProfileRequest(about=display[:70]))
                 self._last_bio_applied = None
-                await event.edit("✅ بیو آپدیت شد.")
+                await event.edit(f"✅ بیو آپدیت شد: {display}")
             except Exception as e:
                 await event.edit(f"❌ خطا: {e}")
 
@@ -461,6 +464,47 @@ class UserbotInstance:
                     pass
 
 
+        @c.on(events.NewMessage(outgoing=True))
+        async def msg_font_handler(event):
+            try:
+                uid = self.user_id
+                if self.db.get_setting(uid, "msg_font_on", "off") != "on":
+                    return
+                font_key = self.db.get_setting(uid, "msg_font", "off") or "off"
+                if not font_key or font_key == "off":
+                    return
+                text = event.raw_text or ""
+                if not text:
+                    return
+                # skip commands / control messages
+                st = text.strip()
+                if not st:
+                    return
+                lower = st.lower()
+                if lower.startswith(('.', '/', '!', '#')):
+                    return
+                # skip known text commands
+                cmd_prefixes = ('اسم ', 'بیو ', 'حساب ', 'اطلاعات', 'راهنما', 'پنل', 'id', 'تنظیم ')
+                if lower in ('id', 'راهنما', 'پنل', '.پنل', '.panel'):
+                    return
+                if any(st.startswith(p) for p in cmd_prefixes):
+                    return
+                # skip if it looks like a bot command reply we just edited? no, outgoing only
+                styled = apply_font(st, font_key)
+                if styled == st:
+                    return
+                # avoid re-edit loops / duplicates
+                if getattr(event.message, '_king_font_done', False):
+                    return
+                try:
+                    event.message._king_font_done = True
+                except Exception:
+                    pass
+                await event.edit(styled)
+            except Exception:
+                pass
+
+
 async def start_userbot_for_session(user_id: int, session_string: str, db: Database) -> UserbotInstance:
     inst = UserbotInstance(user_id, session_string, db)
     await inst.start()
@@ -552,6 +596,46 @@ class SelfbotManager:
                 log.info("Restored session for user_id=%s", uid)
             except Exception as e:
                 log.exception("Failed to restore session user_id=%s: %s", uid, e)
+
+    def get_instance(self, user_id: int):
+        return self.instances.get(user_id)
+
+    async def apply_name(self, user_id: int, name: str) -> tuple[bool, str]:
+        """Set profile name now (and store as base_name). Returns (ok, message)."""
+        name = (name or "").strip()
+        if not name:
+            return False, "اسم خالیه."
+        self.db.set_setting(user_id, "base_name", name[:64])
+        inst = self.instances.get(user_id)
+        if not inst or not inst.client or not inst.running:
+            return True, "اسم ذخیره شد. وقتی سلف روشن باشه اعمال میشه."
+        # apply with font if configured (and not clock mode overriding later)
+        font_key = self.db.get_setting(user_id, "name_font", "off") or "off"
+        display = apply_font(name[:64], font_key)
+        try:
+            await inst.client(UpdateProfileRequest(first_name=display[:64]))
+            inst._last_name_applied = None  # allow clock loop to manage next tick
+            return True, f"اسم تنظیم شد: {display[:64]}"
+        except Exception as e:
+            return False, f"ذخیره شد ولی اعمال نشد: {e}"
+
+    async def apply_bio(self, user_id: int, bio: str) -> tuple[bool, str]:
+        """Set profile bio now (and store as base_bio). Returns (ok, message)."""
+        bio = (bio or "").strip()
+        if not bio:
+            return False, "بیو خالیه."
+        self.db.set_setting(user_id, "base_bio", bio[:70])
+        inst = self.instances.get(user_id)
+        if not inst or not inst.client or not inst.running:
+            return True, "بیو ذخیره شد. وقتی سلف روشن باشه اعمال میشه."
+        font_key = self.db.get_setting(user_id, "bio_font", "off") or "off"
+        display = apply_font(bio[:70], font_key)
+        try:
+            await inst.client(UpdateProfileRequest(about=display[:70]))
+            inst._last_bio_applied = None
+            return True, f"بیو تنظیم شد: {display[:70]}"
+        except Exception as e:
+            return False, f"ذخیره شد ولی اعمال نشد: {e}"
 
     def is_running(self, user_id: int) -> bool:
         inst = self.instances.get(user_id)
