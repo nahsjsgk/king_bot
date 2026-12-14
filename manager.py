@@ -236,47 +236,70 @@ class UserbotInstance:
                     target = (self.db.get_setting(uid, "force_join_target", "") or "").strip()
                     sender_id = getattr(sender, 'id', None)
                     if target and sender_id and sender_id != uid:
-                        joined = True
+                        joined = False
+                        check_ok = False
                         try:
                             t = target.strip()
-                            # normalize common link formats
-                            for prefix in ("https://t.me/", "http://t.me/", "t.me/", "@"):
-                                pass
                             ent = await event.client.get_entity(t)
+                            # primary check
                             try:
                                 from telethon.tl.functions.channels import GetParticipantRequest
                                 await event.client(GetParticipantRequest(ent, sender_id))
                                 joined = True
+                                check_ok = True
                             except Exception as e2:
-                                en2 = type(e2).__name__
-                                if 'UserNotParticipant' in en2:
+                                en2 = type(e2).__name__.lower()
+                                msg2 = str(e2).lower()
+                                if 'usernotparticipant' in en2 or 'user not participant' in msg2 or 'not a participant' in msg2:
                                     joined = False
+                                    check_ok = True
                                 else:
-                                    # fallback check
+                                    # fallback
                                     try:
                                         perms = await event.client.get_permissions(ent, sender_id)
+                                        # If explicitly banned/left -> not joined
                                         if perms is None:
                                             joined = False
+                                            check_ok = True
                                         elif getattr(perms, 'is_banned', False):
                                             joined = False
-                                        else:
-                                            joined = True
-                                    except Exception as e3:
-                                        en3 = type(e3).__name__
-                                        if 'UserNotParticipant' in en3:
+                                            check_ok = True
+                                        elif getattr(perms, 'left', False):
                                             joined = False
+                                            check_ok = True
                                         else:
+                                            # for public channels, non-members may still get default perms
+                                            # try participants count heuristic not possible; use joined=True only if participant exists
+                                            participant = getattr(perms, 'participant', None)
+                                            if participant is not None:
+                                                joined = True
+                                                check_ok = True
+                                            else:
+                                                # uncertain: treat as not joined to enforce (safer for owner's request)
+                                                joined = False
+                                                check_ok = True
+                                    except Exception as e3:
+                                        en3 = type(e3).__name__.lower()
+                                        msg3 = str(e3).lower()
+                                        if 'usernotparticipant' in en3 or 'not participant' in msg3:
+                                            joined = False
+                                            check_ok = True
+                                        else:
+                                            log.warning("force_join perm fallback failed for %s target=%s: %s", uid, target, e3)
                                             joined = True
+                                            check_ok = False
                         except Exception as e:
-                            en = type(e).__name__
-                            if 'UserNotParticipant' in en:
+                            en = type(e).__name__.lower()
+                            msg = str(e).lower()
+                            if 'usernotparticipant' in en or 'not participant' in msg:
                                 joined = False
+                                check_ok = True
                             else:
-                                # unknown error (bad target etc.) -> don't block
-                                joined = True
                                 log.warning("force_join check error for %s target=%s: %s", uid, target, e)
+                                joined = True
+                                check_ok = False
 
-                        if not joined:
+                        if check_ok and not joined:
                             try:
                                 await event.delete()
                             except Exception:
@@ -286,9 +309,9 @@ class UserbotInstance:
                             if now_ts_v - last > 300:
                                 self._forcejoin_warned[sender_id] = now_ts_v
                                 try:
-                                    await event.respond(f"برای ارسال پیام باید اول عضو این کانال/گپ بشی:\n{target}")
-                                except Exception:
-                                    pass
+                                    await event.respond(f"⛔️ برای چت کردن اول باید عضو این کانال/گپ بشی:\n{target}\n\nبعد از عضویت دوباره پیام بده.")
+                                except Exception as e:
+                                    log.warning("force_join warn send failed: %s", e)
                             return
 
                 do_seen = False
