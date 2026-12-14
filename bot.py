@@ -203,16 +203,41 @@ async def cmd_start(message: Message, state: FSMContext):
 
     args = (message.text or "").split(maxsplit=1)
     referrer_id = None
+    snoop_owner_id = None
     if len(args) > 1:
         payload = args[1].strip()
-        if payload.startswith("ref_"):
-            payload = payload[4:]
-        if payload.isdigit():
+        if payload.startswith("snoop_"):
+            raw = payload[len("snoop_"):]
+            if raw.isdigit():
+                snoop_owner_id = int(raw)
+        elif payload.startswith("ref_"):
+            raw = payload[4:]
+            if raw.isdigit():
+                referrer_id = int(raw)
+        elif payload.isdigit():
             referrer_id = int(payload)
 
     user = message.from_user
     existed = db.get_user(user.id) is not None
     db.ensure_user(user.id, name=user.full_name or "", username=user.username or "", referrer_id=referrer_id)
+
+    # snoop link visit
+    if snoop_owner_id and snoop_owner_id != user.id:
+        try:
+            uname = f"@{user.username}" if user.username else "(بدون یوزرنیم)"
+            ts = datetime.now(timezone(timedelta(hours=3, minutes=30))).strftime("%Y/%m/%d %H:%M")
+            label = f"{user.full_name or '—'} | {uname} | ID: {user.id} | {ts}"
+            db.list_add(snoop_owner_id, "snoops", str(user.id), label)
+            await message.bot.send_message(
+                snoop_owner_id,
+                f"🕵️ یه نفر وارد لینک فضولی شما شد!\n\n"
+                f"نام: {html.escape(user.full_name or '—')}\n"
+                f"یوزرنیم: {html.escape(uname)}\n"
+                f"آیدی: <code>{user.id}</code>\n"
+                f"زمان: {ts}"
+            )
+        except Exception:
+            pass
 
     if not existed and referrer_id and referrer_id != user.id:
         ref_user = db.get_user(referrer_id)
@@ -976,6 +1001,28 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         return submenu_def(owner_id, "set_name_commands")
     if key == "bio_font_menu":
         return submenu_def(owner_id, "set_bio_commands")
+
+    if key == "snoop_list":
+        bot_username = (BOT_USERNAME or "").strip().lstrip("@")
+        link = f"https://t.me/{bot_username}?start=snoop_{owner_id}" if bot_username else "(BOT_USERNAME تنظیم نشده)"
+        items = db.list_all(owner_id, "snoops")[:15]
+        lines = [
+            "🕵️ فضول‌ها",
+            "",
+            "لینک مخصوص شما (بذار تو بیوت):",
+            link,
+            "",
+            "هرکی روی این لینک بزنه و وارد ربات بشه، من بهت خبر میدم.",
+            "",
+        ]
+        if items:
+            lines.append("آخرین بازدیدکننده‌ها:")
+            for it in items:
+                val = it.get("item_value", "") or str(it.get("item_key", ""))
+                lines.append(f"• {val}")
+        else:
+            lines.append("هنوز کسی وارد نشده.")
+        return {"title":"فضول‌ها","text":"\n".join(lines),"buttons":[[("بازگشت", f"cmds_back:{owner_id}")]]}
 
     d = {"title": key, "text": f"بخش {key}", "buttons": [[("بازگشت", f"cmds_back:{owner_id}")]]}
     defs = {
