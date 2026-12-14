@@ -24,7 +24,7 @@ from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError, FloodWaitError, PasswordHashInvalidError
 
-from config import BOT_TOKEN, ADMIN_IDS, BRAND_NAME, CHANNEL_SOON_TEXT, CHANNEL_URL, CHANNEL_TITLE, API_ID, API_HASH, PANEL_TITLE, PANEL_IMAGE_URL, PANEL_IMAGE_PATH
+from config import BOT_TOKEN, BOT_USERNAME, ADMIN_IDS, BRAND_NAME, CHANNEL_SOON_TEXT, CHANNEL_URL, CHANNEL_TITLE, API_ID, API_HASH, PANEL_TITLE, PANEL_IMAGE_URL, PANEL_IMAGE_PATH
 from db import Database, now_ts
 from fonts import FONT_LIST, apply_font, font_preview, FONT_LABELS
 
