@@ -1057,15 +1057,16 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "lock_pv_commands": {
             "title":"قفل پیوی",
             "text":(
-                "قفل پیوی\n\n"
-                f"وضعیت قفل کامل: {on_off_fa(owner_id,'pv_lock_all')}\n"
-                f"حذف پیام هنگام قفل: {'✓ روشن' if db.get_setting(owner_id,'pv_lock_delete','on')=='on' else '✗ خاموش'}\n\n"
-                "وقتی قفل کامل روشنه، پیام‌های پیوی افراد حذف میشه.\n"
-                "(برای اینکه کار کنه، قفل کامل رو روشن کن.)"
+                "🔒 قفل پیوی\n\n"
+                f"وضعیت: {'✓ روشن' if (db.is_on(owner_id,'pv_lock_all') or db.is_on(owner_id,'pv_lock_delete')) else '✗ خاموش'}\n\n"
+                "وقتی روشن باشه:\n"
+                "• پیام‌های پیوی حذف میشن\n"
+                "• به فرستنده پیام «پیوی قفل است» داده میشه\n\n"
+                "(با هر کدوم از دکمه‌های زیر می‌تونی روشن/خاموش کنی)"
             ),
             "buttons":[
-                [(f"قفل کامل: {on_off_label(owner_id,'pv_lock_all')}", f"toggle:pv_lock_all:{owner_id}")],
-                [(f"حذف پیام هنگام قفل: {'✓ ᴏɴ' if db.get_setting(owner_id,'pv_lock_delete','on')=='on' else '✗ ᴏꜰꜰ'}", f"toggle:pv_lock_delete:{owner_id}")],
+                [(f"قفل پیوی: {'✓ ᴏɴ' if (db.is_on(owner_id,'pv_lock_all') or db.is_on(owner_id,'pv_lock_delete')) else '✗ ᴏꜰꜰ'}", f"toggle:pv_lock_all:{owner_id}")],
+                [(f"حذف پیام هنگام قفل: {'✓ ᴏɴ' if (db.is_on(owner_id,'pv_lock_all') or db.is_on(owner_id,'pv_lock_delete')) else '✗ ᴏꜰꜰ'}", f"toggle:pv_lock_delete:{owner_id}")],
                 [("بازگشت", f"cmds_back:{owner_id}")],
             ]
         },
@@ -1600,17 +1601,21 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    # Special default: pv_lock_delete displays as ON when unset
-    if setting == "pv_lock_delete" and db.get_setting(owner_id, "pv_lock_delete", None) is None:
-        db.set_setting(owner_id, "pv_lock_delete", "off")
-        new_state = False
+    # PV lock toggles: keep both in sync so either button works
+    if setting in ("pv_lock_all", "pv_lock_delete"):
+        # Determine current effective state
+        if setting == "pv_lock_delete" and db.get_setting(owner_id, "pv_lock_delete", None) is None:
+            # displayed as ON by default; first click means OFF
+            new_state = False
+        else:
+            cur = db.get_setting(owner_id, setting, "off")
+            new_state = (cur != "on")
+        # Apply to both keys
+        val = "on" if new_state else "off"
+        db.set_setting(owner_id, "pv_lock_all", val)
+        db.set_setting(owner_id, "pv_lock_delete", val)
     else:
         new_state = db.toggle_setting(owner_id, setting)
-
-    # When PV lock is turned on, default delete-on-lock to ON (if never set)
-    if setting == "pv_lock_all" and new_state:
-        if db.get_setting(owner_id, "pv_lock_delete", None) is None:
-            db.set_setting(owner_id, "pv_lock_delete", "on")
 
     # Special: auto_reaction asks for emoji when enabled
     if setting == "auto_reaction" and new_state:

@@ -84,6 +84,7 @@ class UserbotInstance:
         self._last_bio_applied = None
         self._last_diamond_minute = None
         self._forcejoin_warned = {}  # sender_id -> ts
+        self._pvlock_warned = {}  # sender_id -> ts
         self._msg_cache = {}  # (chat_id, msg_id) -> dict
         self._msg_cache_order = []
         self._known_auth_hashes = None
@@ -257,12 +258,23 @@ class UserbotInstance:
             try:
                 uid = self.user_id
                 # Determine chat type for seen
-                is_private = event.is_private
-                is_group = event.is_group
-                is_channel = event.is_channel and not event.is_group
-                sender = await event.get_sender() if is_private else None
-                is_bot = bool(getattr(sender, 'bot', False)) if sender else False
-                sender_id = getattr(sender, 'id', None)
+                is_private = bool(getattr(event, 'is_private', False))
+                is_group = bool(getattr(event, 'is_group', False))
+                is_channel = bool(getattr(event, 'is_channel', False) and not is_group)
+                sender_id = getattr(event, 'sender_id', None) or getattr(event, 'chat_id', None)
+                sender = None
+                is_bot = False
+                if is_private:
+                    try:
+                        sender = await event.get_sender()
+                    except Exception:
+                        sender = None
+                    if sender:
+                        is_bot = bool(getattr(sender, 'bot', False))
+                        sender_id = getattr(sender, 'id', sender_id) or sender_id
+                    # fallback for private chat
+                    if sender_id is None:
+                        sender_id = getattr(event, 'chat_id', None)
 
                 # Cache private messages for delete/edit save
                 try:
@@ -302,9 +314,12 @@ class UserbotInstance:
                     try:
                         if self.db.list_has(uid, "muted", str(sender_id)):
                             try:
-                                await event.delete()
+                                await event.client.delete_messages(event.chat_id, [event.id], revoke=False)
                             except Exception:
-                                pass
+                                try:
+                                    await event.delete()
+                                except Exception:
+                                    pass
                             return
                     except Exception:
                         pass
@@ -312,16 +327,30 @@ class UserbotInstance:
                 # PV lock
                 if is_private and sender_id and sender_id != uid:
                     try:
-                        if self.db.is_on(uid, "pv_lock_all"):
-                            do_delete = self.db.get_setting(uid, "pv_lock_delete", "on") == "on"
-                            if do_delete:
+                        lock_all = self.db.is_on(uid, "pv_lock_all")
+                        lock_delete = self.db.is_on(uid, "pv_lock_delete")
+                        lock_on = lock_all or lock_delete
+                        if lock_on:
+                            # delete the incoming PV message
+                            try:
+                                await event.client.delete_messages(event.chat_id, [event.id], revoke=False)
+                            except Exception:
                                 try:
                                     await event.delete()
                                 except Exception:
                                     try:
-                                        await event.client.delete_messages(event.chat_id, [event.id], revoke=False)
+                                        await event.client.delete_messages(event.chat_id, [event.id], revoke=True)
                                     except Exception:
                                         pass
+                            # notify sender once (cooldown) so lock is visible
+                            try:
+                                now_ts_v = time.time()
+                                last = self._pvlock_warned.get(sender_id, 0)
+                                if now_ts_v - last > 30:
+                                    self._pvlock_warned[sender_id] = now_ts_v
+                                    await event.respond("🔒 پیوی قفل است. پیام شما دریافت نشد.")
+                            except Exception:
+                                pass
                             return
                     except Exception:
                         pass
@@ -396,9 +425,12 @@ class UserbotInstance:
 
                         if check_ok and not joined:
                             try:
-                                await event.delete()
+                                await event.client.delete_messages(event.chat_id, [event.id], revoke=False)
                             except Exception:
-                                pass
+                                try:
+                                    await event.delete()
+                                except Exception:
+                                    pass
                             now_ts_v = time.time()
                             last = self._forcejoin_warned.get(sender_id, 0)
                             if now_ts_v - last > 2:
@@ -688,6 +720,34 @@ class UserbotInstance:
             for it in items[:30]:
                 lines.append(f"• {it.get('item_value','')} ({it.get('item_key')})")
             await event.edit("\n".join(lines))
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^(قفل پیوی|قفل پیوی روشن|قفل پیوی خاموش|وضعیت قفل پیوی)$"))
+        async def pv_lock_cmd(event):
+            txt = (event.raw_text or "").strip()
+            uid = self.user_id
+            if txt == "وضعیت قفل پیوی":
+                on = self.db.is_on(uid, "pv_lock_all") or self.db.is_on(uid, "pv_lock_delete")
+                await event.edit(f"🔒 قفل پیوی: {'روشن ✅' if on else 'خاموش ❌'}")
+                return
+            if txt == "قفل پیوی روشن":
+                self.db.set_setting(uid, "pv_lock_all", "on")
+                self.db.set_setting(uid, "pv_lock_delete", "on")
+                await event.edit("🔒 قفل پیوی روشن شد.\nاز این به بعد پیام‌های PV حذف میشن و به فرستنده هشدار داده میشه.")
+                return
+            if txt == "قفل پیوی خاموش":
+                self.db.set_setting(uid, "pv_lock_all", "off")
+                self.db.set_setting(uid, "pv_lock_delete", "off")
+                await event.edit("🔓 قفل پیوی خاموش شد.")
+                return
+            # toggle
+            cur = self.db.is_on(uid, "pv_lock_all") or self.db.is_on(uid, "pv_lock_delete")
+            new_val = "off" if cur else "on"
+            self.db.set_setting(uid, "pv_lock_all", new_val)
+            self.db.set_setting(uid, "pv_lock_delete", new_val)
+            if new_val == "on":
+                await event.edit("🔒 قفل پیوی روشن شد.\nاز این به بعد پیام‌های PV حذف میشن و به فرستنده هشدار داده میشه.")
+            else:
+                await event.edit("🔓 قفل پیوی خاموش شد.")
 
         @c.on(events.NewMessage(outgoing=True, pattern=r"^پاکسازی$"))
         async def clear_history_cmd(event):
@@ -1077,7 +1137,8 @@ class UserbotInstance:
                     return
                 if lower in ('id', 'راهنما', 'پنل', 'اطلاعات', 'وضعیت ساعت', 'بلاک', 'آن بلاک', 'آنبلاک', 'انلاک',
                              'سکوت', 'حذف سکوت', 'پاکسازی', 'دشمن', 'حذف دشمن', 'لیست دشمن', 'دوست', 'حذف دوست', 'لیست دوست',
-                             'کپی پروفایل', 'ریست پروفایل'):
+                             'کپی پروفایل', 'ریست پروفایل',
+                             'قفل پیوی', 'قفل پیوی روشن', 'قفل پیوی خاموش', 'وضعیت قفل پیوی'):
                     return
                 if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                     return
