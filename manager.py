@@ -171,7 +171,8 @@ class UserbotInstance:
                         self.db.set_setting(uid, "base_name", base)
                     font_key = self.db.get_setting(uid, "name_font", "off") or "off"
                     styled_base = apply_font(base, font_key)
-                    name = f"{styled_base} | {tstr}"
+                    styled_time = apply_font(tstr, font_key)
+                    name = f"{styled_base} | {styled_time}"
                     if name != self._last_name_applied:
                         try:
                             await self.client(UpdateProfileRequest(first_name=name[:64]))
@@ -185,8 +186,8 @@ class UserbotInstance:
 
                 # Time/clock on bio
                 if self.db.is_on(uid, "bio_clock"):
-                    # bio clock: only plain Iran time (no emoji/extra words)
-                    bio = tstr
+                    font_key = self.db.get_setting(uid, "bio_font", "off") or "off"
+                    bio = apply_font(tstr, font_key)
                     if bio != self._last_bio_applied:
                         try:
                             await self.client(UpdateProfileRequest(about=bio[:70]))
@@ -408,7 +409,8 @@ class UserbotInstance:
                 try:
                     font_key = self.db.get_setting(uid, "name_font", "off") or "off"
                     styled_base = apply_font(base_name if base_name != "(خالی)" else "KING", font_key)
-                    name = f"{styled_base} | {tstr}"
+                    styled_time = apply_font(tstr, font_key)
+                    name = f"{styled_base} | {styled_time}"
                     await event.client(UpdateProfileRequest(first_name=name[:64]))
                     self._last_name_applied = name
                     lines.append(f"✅ اسم آپدیت شد: {name[:40]}")
@@ -416,9 +418,11 @@ class UserbotInstance:
                     lines.append(f"❌ خطا اسم: {e}")
             if bc:
                 try:
-                    await event.client(UpdateProfileRequest(about=tstr[:70]))
-                    self._last_bio_applied = tstr
-                    lines.append(f"✅ بیو آپدیت شد: {tstr}")
+                    font_key = self.db.get_setting(uid, "bio_font", "off") or "off"
+                    styled_bio = apply_font(tstr, font_key)
+                    await event.client(UpdateProfileRequest(about=styled_bio[:70]))
+                    self._last_bio_applied = styled_bio
+                    lines.append(f"✅ بیو آپدیت شد: {styled_bio}")
                 except Exception as e:
                     lines.append(f"❌ خطا بیو: {e}")
             if not nc and not bc:
