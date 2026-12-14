@@ -481,13 +481,12 @@ class UserbotInstance:
                 if not st:
                     return
                 lower = st.lower()
-                if lower.startswith(('.', '/', '!', '#')):
+                if lower.startswith(('.', '/')):
                     return
-                # skip known text commands
-                cmd_prefixes = ('اسم ', 'بیو ', 'حساب ', 'اطلاعات', 'راهنما', 'پنل', 'id', 'تنظیم ')
-                if lower in ('id', 'راهنما', 'پنل', '.پنل', '.panel'):
+                # skip known text commands (exact or with args)
+                if lower in ('id', 'راهنما', 'پنل', 'اطلاعات'):
                     return
-                if any(st.startswith(p) for p in cmd_prefixes):
+                if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', '.انتقال الماس ')):
                     return
                 # skip if it looks like a bot command reply we just edited? no, outgoing only
                 styled = apply_font(st, font_key)

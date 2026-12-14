@@ -827,6 +827,25 @@ def _font_menu_buttons(owner_id: int, target: str, back_cb: str) -> List[List[Tu
     return rows
 
 
+def _font_choice_rows(owner_id: int, target: str) -> List[List[Tuple[str,str]]]:
+    # Return font choice rows (10 fonts + off) for target name/bio/msg.
+    key_map = {"name": "name_font", "bio": "bio_font", "msg": "msg_font"}
+    current = db.get_setting(owner_id, key_map[target], "off") or "off"
+    rows: List[List[Tuple[str,str]]] = []
+    row: List[Tuple[str,str]] = []
+    for key, lbl in FONT_LIST:
+        mark = "✓ " if current == key else ""
+        row.append((f"{mark}{font_preview(key, lbl)}", f"fn:{target}:{key}:{owner_id}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    off_mark = "✓ " if current == "off" else ""
+    rows.append([(f"{off_mark}خاموش (بدون فونت)", f"fn:{target}:off:{owner_id}")])
+    return rows
+
+
 def submenu_def(owner_id: int, key: str) -> Dict:
     # Special dynamic menus
     if key == "set_name_commands":
@@ -837,16 +856,14 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             f"اسم فعلی: {base}\n"
             f"فونت اسم: {FONT_LABELS.get(nf, 'خاموش')}\n"
             f"نمونه: {apply_font(base if base != '(تنظیم نشده)' else 'King', nf)}\n\n"
-            "از دکمه‌ها استفاده کن یا تو سلف بنویس: اسم <نام>"
+            "✏️ برای تنظیم اسم دکمه زیر رو بزن (یا تو سلف: اسم <نام>)\n"
+            "🎨 یکی از فونت‌های زیر رو هم انتخاب کن:"
         )
-        return {
-            "title":"ست اسم","text":text,
-            "buttons":[
-                [("✏️ تنظیم اسم", f"snp:{owner_id}")],
-                [("🎨 فونت اسم", f"name_font_menu:{owner_id}")],
-                [("بازگشت", f"cmds_back:{owner_id}")],
-            ]
-        }
+        rows = [[("✏️ تنظیم اسم", f"snp:{owner_id}")]]
+        rows += _font_choice_rows(owner_id, "name")
+        rows.append([("بازگشت", f"cmds_back:{owner_id}")])
+        return {"title":"ست اسم","text":text,"buttons":rows}
+
     if key == "set_bio_commands":
         base = db.get_setting(owner_id, "base_bio", "") or "(تنظیم نشده)"
         bf = db.get_setting(owner_id, "bio_font", "off") or "off"
@@ -855,16 +872,14 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             f"بیو فعلی: {base[:60]}\n"
             f"فونت بیو: {FONT_LABELS.get(bf, 'خاموش')}\n"
             f"نمونه: {apply_font((base if base != '(تنظیم نشده)' else 'King Bio')[:20], bf)}\n\n"
-            "از دکمه‌ها استفاده کن یا تو سلف بنویس: بیو <متن>"
+            "✏️ برای تنظیم بیو دکمه زیر رو بزن (یا تو سلف: بیو <متن>)\n"
+            "🎨 یکی از فونت‌های زیر رو هم انتخاب کن:"
         )
-        return {
-            "title":"ست بیو","text":text,
-            "buttons":[
-                [("✏️ تنظیم بیو", f"sbp:{owner_id}")],
-                [("🎨 فونت بیو", f"bio_font_menu:{owner_id}")],
-                [("بازگشت", f"cmds_back:{owner_id}")],
-            ]
-        }
+        rows = [[("✏️ تنظیم بیو", f"sbp:{owner_id}")]]
+        rows += _font_choice_rows(owner_id, "bio")
+        rows.append([("بازگشت", f"cmds_back:{owner_id}")])
+        return {"title":"ست بیو","text":text,"buttons":rows}
+
     if key == "name_clock_commands":
         nf = db.get_setting(owner_id, "name_font", "off") or "off"
         base = db.get_setting(owner_id, "base_name", "") or "(پیش‌فرض)"
@@ -873,32 +888,32 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             f"اسم پایه: {base}\n"
             f"فونت اسم: {FONT_LABELS.get(nf, 'خاموش')}\n"
             f"نمونه: {apply_font('King', nf) if nf!='off' else 'King'} | 12:00\n\n"
-            "نمایش ساعت کنار اسم پروفایل."
+            "نمایش ساعت کنار اسم پروفایل. فونت اسم رو از اینجا انتخاب کن:"
         )
-        return {
-            "title":"ساعت اسم","text":text,
-            "buttons":[
-                [(f"ساعت اسم: {on_off_label(owner_id,'name_clock')}", f"toggle:name_clock:{owner_id}")],
-                [("✏️ تنظیم اسم پایه", f"snp:{owner_id}"), ("🎨 فونت اسم", f"name_font_menu:{owner_id}")],
-                [("بازگشت", f"cmds_back:{owner_id}")],
-            ]
-        }
+        rows = [
+            [(f"ساعت اسم: {on_off_label(owner_id,'name_clock')}", f"toggle:name_clock:{owner_id}")],
+            [("✏️ تنظیم اسم پایه", f"snp:{owner_id}")],
+        ]
+        rows += _font_choice_rows(owner_id, "name")
+        rows.append([("بازگشت", f"cmds_back:{owner_id}")])
+        return {"title":"ساعت اسم","text":text,"buttons":rows}
+
     if key == "bio_clock_commands":
         bf = db.get_setting(owner_id, "bio_font", "off") or "off"
         text = (
             f"ساعت بیو\n\nوضعیت: {on_off_fa(owner_id,'bio_clock')}\n"
             f"فونت بیو: {FONT_LABELS.get(bf, 'خاموش')}\n"
             f"نمونه: {apply_font('King', bf) if bf!='off' else 'King'} | 12:00\n\n"
-            "نمایش ساعت در بیوگرافی (فقط زمان)."
+            "نمایش ساعت در بیوگرافی (فقط زمان). فونت بیو رو از اینجا انتخاب کن:"
         )
-        return {
-            "title":"ساعت بیو","text":text,
-            "buttons":[
-                [(f"ساعت بیو: {on_off_label(owner_id,'bio_clock')}", f"toggle:bio_clock:{owner_id}")],
-                [("🎨 فونت بیو", f"bio_font_menu:{owner_id}")],
-                [("بازگشت", f"cmds_back:{owner_id}")],
-            ]
-        }
+        rows = [
+            [(f"ساعت بیو: {on_off_label(owner_id,'bio_clock')}", f"toggle:bio_clock:{owner_id}")],
+            [("✏️ تنظیم بیو", f"sbp:{owner_id}")],
+        ]
+        rows += _font_choice_rows(owner_id, "bio")
+        rows.append([("بازگشت", f"cmds_back:{owner_id}")])
+        return {"title":"ساعت بیو","text":text,"buttons":rows}
+
     if key == "font_commands":
         # message font menu
         mf = db.get_setting(owner_id, "msg_font", "off") or "off"
@@ -908,22 +923,21 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             f"وضعیت: {'✓ روشن' if is_on_msg else '✗ خاموش'}\n"
             f"فونت فعلی: {FONT_LABELS.get(mf, 'خاموش')}\n"
             f"نمونه: {apply_font('Hello King 2026', mf)}\n\n"
-            "وقتی روشن باشه، پیام‌هات تو هر چتی سریع به فونت انتخابی ادیت میشن."
+            "یک فونت انتخاب کن (با انتخاب فونت خودش روشن میشه). وقتی روشن باشه پیام‌هات تو هر چتی سریع به فونت انتخابی ادیت میشن."
         )
-        return {
-            "title":"فونت پیام","text":text,
-            "buttons": _font_menu_buttons(owner_id, "msg", f"cmds_back:{owner_id}")
-        }
+        rows = []
+        # manual toggle still available
+        label = f"فونت پیام: {'✓ ᴏɴ' if is_on_msg else '✗ ᴏꜰꜰ'}"
+        rows.append([(label, f"toggle:msg_font_on:{owner_id}")])
+        rows += _font_choice_rows(owner_id, "msg")
+        rows.append([("بازگشت", f"cmds_back:{owner_id}")])
+        return {"title":"فونت پیام","text":text,"buttons":rows}
+
     if key == "name_font_menu":
-        return {
-            "title":"فونت اسم","text": _font_menu_text(owner_id, "name", "🎨 فونت اسم"),
-            "buttons": _font_menu_buttons(owner_id, "name", f"set_name_commands:{owner_id}")
-        }
+        # keep as alias
+        return submenu_def(owner_id, "set_name_commands")
     if key == "bio_font_menu":
-        return {
-            "title":"فونت بیو","text": _font_menu_text(owner_id, "bio", "🎨 فونت بیو"),
-            "buttons": _font_menu_buttons(owner_id, "bio", f"set_bio_commands:{owner_id}")
-        }
+        return submenu_def(owner_id, "set_bio_commands")
 
     d = {"title": key, "text": f"بخش {key}", "buttons": [[("بازگشت", f"cmds_back:{owner_id}")]]}
     defs = {
@@ -1270,6 +1284,10 @@ async def cb_set_font(call: CallbackQuery):
     key_map = {"name": "name_font", "bio": "bio_font", "msg": "msg_font"}
     db.set_setting(owner_id, key_map[target], font_key)
 
+    # For message font: auto-enable when a font is picked, auto-disable on off
+    if target == "msg":
+        db.set_setting(owner_id, "msg_font_on", "on" if font_key != "off" else "off")
+
     # Apply immediately when possible (and when not overridden by clock)
     applied_note = ""
     if target == "name" and manager is not None and not db.is_on(owner_id, "name_clock"):
@@ -1297,9 +1315,9 @@ async def cb_set_font(call: CallbackQuery):
     if target == "msg":
         menu_key = "font_commands"
     elif target == "name":
-        menu_key = "name_font_menu"
+        menu_key = "set_name_commands"
     else:
-        menu_key = "bio_font_menu"
+        menu_key = "set_bio_commands"
     text, markup = build_submenu(owner_id, menu_key)
     try:
         if call.inline_message_id:
