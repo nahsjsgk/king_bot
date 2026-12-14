@@ -1058,15 +1058,15 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             "title":"قفل پیوی",
             "text":(
                 "🔒 قفل پیوی\n\n"
-                f"وضعیت: {'✓ روشن' if (db.is_on(owner_id,'pv_lock_all') or db.is_on(owner_id,'pv_lock_delete')) else '✗ خاموش'}\n\n"
-                "وقتی روشن باشه:\n"
-                "• پیام‌های پیوی حذف میشن\n"
-                "• به فرستنده پیام «پیوی قفل است» داده میشه\n\n"
-                "(با هر کدوم از دکمه‌های زیر می‌تونی روشن/خاموش کنی)"
+                f"حذف پیام: {on_off_fa(owner_id,'pv_lock_delete')}\n"
+                f"پاک کردن چت: {on_off_fa(owner_id,'pv_lock_clear_chat')}\n\n"
+                "• حذف پیام: فقط پیام جدید طرف حذف میشه (چت می‌مونه) و بهش هشدار داده میشه.\n"
+                "• پاک کردن چت: کل چت/دیالوگ با طرف پاک میشه.\n\n"
+                "می‌تونی یکی یا هر دو رو روشن کنی."
             ),
             "buttons":[
-                [(f"قفل پیوی: {'✓ ᴏɴ' if (db.is_on(owner_id,'pv_lock_all') or db.is_on(owner_id,'pv_lock_delete')) else '✗ ᴏꜰꜰ'}", f"toggle:pv_lock_all:{owner_id}")],
-                [(f"حذف پیام هنگام قفل: {'✓ ᴏɴ' if (db.is_on(owner_id,'pv_lock_all') or db.is_on(owner_id,'pv_lock_delete')) else '✗ ᴏꜰꜰ'}", f"toggle:pv_lock_delete:{owner_id}")],
+                [(f"حذف پیام: {on_off_label(owner_id,'pv_lock_delete')}", f"toggle:pv_lock_delete:{owner_id}")],
+                [(f"پاک کردن چت: {on_off_label(owner_id,'pv_lock_clear_chat')}", f"toggle:pv_lock_clear_chat:{owner_id}")],
                 [("بازگشت", f"cmds_back:{owner_id}")],
             ]
         },
@@ -1218,7 +1218,7 @@ def build_account_info(owner_id: int) -> Tuple[str, InlineKeyboardMarkup]:
 def find_menu_for_toggle(setting: str) -> Optional[str]:
     mapping = {
         "msg_font_on":"font_commands",
-        "pv_lock_all":"lock_pv_commands","pv_lock_delete":"lock_pv_commands",
+        "pv_lock_all":"lock_pv_commands","pv_lock_delete":"lock_pv_commands","pv_lock_clear_chat":"lock_pv_commands",
         "seen_ch":"auto_seen_commands","seen_gr":"auto_seen_commands","seen_pv":"auto_seen_commands","seen_bot":"auto_seen_commands",
         "save_del":"save_message_commands","save_edit":"save_message_commands","save_media":"save_message_commands",
         "always_online":"online_commands","typing_action":"typing_commands","anti_login":"antilogin_commands",
@@ -1601,21 +1601,13 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    # PV lock toggles: keep both in sync so either button works
-    if setting in ("pv_lock_all", "pv_lock_delete"):
-        # Determine current effective state
-        if setting == "pv_lock_delete" and db.get_setting(owner_id, "pv_lock_delete", None) is None:
-            # displayed as ON by default; first click means OFF
-            new_state = False
-        else:
-            cur = db.get_setting(owner_id, setting, "off")
-            new_state = (cur != "on")
-        # Apply to both keys
-        val = "on" if new_state else "off"
-        db.set_setting(owner_id, "pv_lock_all", val)
-        db.set_setting(owner_id, "pv_lock_delete", val)
-    else:
-        new_state = db.toggle_setting(owner_id, setting)
+    new_state = db.toggle_setting(owner_id, setting)
+    # Keep legacy pv_lock_all in sync when using new PV lock toggles
+    if setting in ("pv_lock_delete", "pv_lock_clear_chat"):
+        # if either new toggle is on, ensure legacy key doesn't conflict; if both off, turn legacy off
+        any_on = db.is_on(owner_id, "pv_lock_delete") or db.is_on(owner_id, "pv_lock_clear_chat")
+        if not any_on:
+            db.set_setting(owner_id, "pv_lock_all", "off")
 
     # Special: auto_reaction asks for emoji when enabled
     if setting == "auto_reaction" and new_state:
