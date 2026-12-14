@@ -54,6 +54,7 @@ def main_menu(self_expiry_text: str = "—") -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text=" مدیریت سلف", callback_data="self_panel", style="success")
     kb.button(text=f"انقضا: {self_expiry_text}", callback_data="noop", style="primary")
+    kb.button(text="💎 موجودی", callback_data="balance", style="success")
     kb.button(text="زیرمجموعه", callback_data="invite", style="primary")
     kb.button(text=" سلف بات چیست؟", callback_data="self_what_is_main", style="primary")
     kb.button(text=" حساب کاربری", callback_data="account", style="primary")
@@ -64,8 +65,8 @@ def main_menu(self_expiry_text: str = "—") -> InlineKeyboardMarkup:
     else:
         kb.button(text=f" {CHANNEL_TITLE} (بزودی)", callback_data="channel_soon", style="danger")
 
-    # layout: 1,1,2,1,1
-    kb.adjust(1, 1, 2, 1, 1)
+    # layout: 1,1,1,2,1,1
+    kb.adjust(1, 1, 1, 2, 1, 1)
     return kb.as_markup()
 
 
@@ -235,6 +236,17 @@ async def cmd_cancel(message: Message, state: FSMContext):
 @router.callback_query(F.data == "noop")
 async def cb_noop(call: CallbackQuery):
     await call.answer()
+
+
+@router.callback_query(F.data == "balance")
+async def cb_balance(call: CallbackQuery):
+    uid = call.from_user.id
+    db.ensure_user(uid, call.from_user.full_name or "", call.from_user.username or "")
+    if is_admin(uid):
+        await call.answer("💎 موجودی شما: الماس نامحدود", show_alert=True)
+        return
+    diamonds = db.get_diamonds(uid, 100)
+    await call.answer(f"💎 موجودی شما: {diamonds} الماس\n\nهر 1 الماس = 1 دقیقه روشن بودن سلف", show_alert=True)
 
 
 @router.callback_query(F.data == "channel_soon")

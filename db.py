@@ -79,6 +79,16 @@ class Database:
                 updated_at INTEGER NOT NULL
             )
             """)
+
+            # ---- Diamonds / balance ----
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS balances (
+                user_id INTEGER PRIMARY KEY,
+                diamonds INTEGER NOT NULL DEFAULT 100,
+                updated_at INTEGER NOT NULL
+            )
+            """)
+            # best-effort migration for older dbs that might not have balances rows
             self._con.commit()
 
     # ---------- users ----------
@@ -255,3 +265,58 @@ class Database:
             cur = self._con.cursor()
             cur.execute("SELECT * FROM sessions ORDER BY updated_at DESC")
             return [dict(r) for r in cur.fetchall()]
+
+    # ---------- diamonds / balance ----------
+    def ensure_balance(self, user_id: int, default_diamonds: int = 100) -> int:
+        with self._lock:
+            cur = self._con.cursor()
+            cur.execute("SELECT diamonds FROM balances WHERE user_id=?", (user_id,))
+            row = cur.fetchone()
+            if row:
+                return int(row["diamonds"])
+            cur.execute(
+                "INSERT OR IGNORE INTO balances(user_id, diamonds, updated_at) VALUES(?,?,?)",
+                (user_id, int(default_diamonds), now_ts())
+            )
+            cur.execute("SELECT diamonds FROM balances WHERE user_id=?", (user_id,))
+            row = cur.fetchone()
+            self._con.commit()
+            return int(row["diamonds"]) if row else int(default_diamonds)
+
+    def get_diamonds(self, user_id: int, default_diamonds: int = 100) -> int:
+        return self.ensure_balance(user_id, default_diamonds)
+
+    def set_diamonds(self, user_id: int, diamonds: int):
+        diamonds = max(0, int(diamonds))
+        with self._lock:
+            self._con.execute(
+                "INSERT INTO balances(user_id, diamonds, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET diamonds=excluded.diamonds, updated_at=excluded.updated_at",
+                (user_id, diamonds, now_ts())
+            )
+            self._con.commit()
+
+    def add_diamonds(self, user_id: int, amount: int, default_diamonds: int = 100) -> int:
+        amount = int(amount)
+        with self._lock:
+            cur = self._con.cursor()
+            cur.execute("SELECT diamonds FROM balances WHERE user_id=?", (user_id,))
+            row = cur.fetchone()
+            if row:
+                current = int(row["diamonds"])
+            else:
+                current = int(default_diamonds)
+                cur.execute("INSERT OR IGNORE INTO balances(user_id, diamonds, updated_at) VALUES(?,?,?)",
+                            (user_id, current, now_ts()))
+            new_val = max(0, current + amount)
+            cur.execute(
+                "INSERT INTO balances(user_id, diamonds, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET diamonds=excluded.diamonds, updated_at=excluded.updated_at",
+                (user_id, new_val, now_ts())
+            )
+            self._con.commit()
+            return new_val
+
+    def deduct_diamond_minute(self, user_id: int, amount: int = 1, default_diamonds: int = 100) -> int:
+        # deduct but not below 0
+        return self.add_diamonds(user_id, -abs(int(amount)), default_diamonds=default_diamonds)

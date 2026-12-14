@@ -16,10 +16,26 @@ from telethon.tl.functions.contacts import ResolveUsernameRequest
 from telethon.tl.functions.messages import SendReactionRequest
 from telethon.tl.types import ReactionEmoji
 
-from config import API_ID, API_HASH, BOT_USERNAME
+from config import API_ID, API_HASH, BOT_USERNAME, ADMIN_IDS, BOT_TOKEN
 from db import Database
+import aiohttp
 
 log = logging.getLogger("king.userbot")
+
+
+async def _bot_api_send_message(chat_id: int, text: str) -> bool:
+    token = (BOT_TOKEN or "").strip()
+    if not token or token == "PUT_YOUR_BOT_TOKEN_HERE":
+        return False
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {"chat_id": chat_id, "text": text}
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                return resp.status == 200
+    except Exception as e:
+        log.warning("bot api sendMessage failed: %s", e)
+        return False
 
 IRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
@@ -107,6 +123,24 @@ class UserbotInstance:
                 uid = self.user_id
                 now = iran_now()
                 tstr = now.strftime("%H:%M")
+
+                # Diamond billing: 1 diamond per minute while selfbot is running (admins unlimited)
+                if uid not in ADMIN_IDS:
+                    remaining = self.db.get_diamonds(uid, 100)
+                    if remaining <= 0:
+                        log.info("User %s has no diamonds; stopping selfbot", uid)
+                        try:
+                            self.db.set_session_active(uid, False)
+                            self.db.set_self_active(uid, False, None)
+                        except Exception:
+                            pass
+                        try:
+                            await self.client.send_message('me', '⛔ موجودی الماس شما تمام شد و سلف متوقف شد.')
+                        except Exception:
+                            pass
+                        asyncio.create_task(self.client.disconnect())
+                        return
+                    self.db.deduct_diamond_minute(uid, 1, default_diamonds=100)
 
                 # Auto online
                 if self.db.is_on(uid, "always_online"):
@@ -349,8 +383,82 @@ class UserbotInstance:
                 "بیو <متن> — تغییر بیو\n"
                 "حساب <عبارت> — ماشین حساب\n"
                 "اطلاعات (ریپلای) — اطلاعات کاربر\n"
-                "id — آیدی"
+                "id — آیدی\n"
+                ".انتقال الماس <تعداد> (ریپلای) — انتقال الماس"
             )
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.انتقال\s+الماس\s+(\d+)$"))
+        async def transfer_diamonds_cmd(event):
+            try:
+                if not event.is_reply:
+                    await event.edit("❌ این دستور رو باید روی پیام طرف ریپلای کنید.")
+                    return
+                m = re.match(r"^\.انتقال\s+الماس\s+(\d+)$", (event.raw_text or "").strip())
+                if not m:
+                    return
+                amount = int(m.group(1))
+                if amount <= 0:
+                    await event.edit("❌ تعداد الماس باید بیشتر از 0 باشد.")
+                    return
+
+                reply = await event.get_reply_message()
+                target = await reply.get_sender()
+                if not target:
+                    await event.edit("❌ کاربر مقصد پیدا نشد.")
+                    return
+                target_id = int(getattr(target, "id", 0))
+                if not target_id:
+                    await event.edit("❌ آیدی مقصد نامعتبر است.")
+                    return
+
+                uid = self.user_id
+                # prevent self-transfer
+                if target_id == uid:
+                    await event.edit("❌ نمی‌تونی به خودت الماس منتقل کنی.")
+                    return
+
+                # check balance (admin unlimited)
+                if uid not in ADMIN_IDS:
+                    bal = self.db.get_diamonds(uid, 100)
+                    if bal < amount:
+                        await event.edit(f"❌ موجودی کافی نیست.\nموجودی شما: {bal} الماس")
+                        return
+                    self.db.add_diamonds(uid, -amount, default_diamonds=100)
+
+                new_target_bal = self.db.add_diamonds(target_id, amount, default_diamonds=100)
+
+                sender_name = ""
+                try:
+                    me = self.me or await event.client.get_me()
+                    sender_name = (getattr(me, "first_name", "") or "").strip()
+                except Exception:
+                    sender_name = ""
+                sender_display = f"{sender_name} ({uid})".strip()
+
+                # message in current chat
+                chat_msg = (
+                    f"✅ {amount} الماس به کاربر {target_id} منتقل شد.\n"
+                    f"توسط: {sender_display}"
+                )
+                await event.edit(chat_msg)
+
+                # notify target in bot PM
+                bot_msg = (
+                    f"💎 {amount} الماس به حساب شما اضافه شد.\n"
+                    f"توسط: {sender_display}\n"
+                    f"آیدی شما: {target_id}\n"
+                    f"موجودی جدید: {new_target_bal} الماس"
+                )
+                sent = await _bot_api_send_message(target_id, bot_msg)
+                if not sent:
+                    # fallback: try to notify in chat reply context already done
+                    pass
+            except Exception as e:
+                log.warning("transfer_diamonds_cmd failed: %s", e)
+                try:
+                    await event.edit("❌ خطا در انتقال الماس.")
+                except Exception:
+                    pass
 
 
 async def start_userbot_for_session(user_id: int, session_string: str, db: Database) -> UserbotInstance:
@@ -372,6 +480,11 @@ class SelfbotManager:
 
     async def start_for_user(self, user_id: int, session_string: str) -> UserbotInstance:
         async with self._lock:
+            # balance check (admins unlimited)
+            if user_id not in ADMIN_IDS:
+                diamonds = self.db.get_diamonds(user_id, 100)
+                if diamonds <= 0:
+                    raise RuntimeError("❌ موجودی الماس شما کافی نیست. برای روشن بودن سلف حداقل 1 الماس لازم است.")
             await self.stop_for_user(user_id, mark_inactive=False)
             inst = await start_userbot_for_session(user_id, session_string, self.db)
             self.instances[user_id] = inst
@@ -388,6 +501,13 @@ class SelfbotManager:
         finally:
             # don't mark inactive automatically on crash; could be transient
             log.info("Userbot instance ended user_id=%s", user_id)
+            # cleanup if this is still the current instance
+            try:
+                if self.instances.get(user_id) is inst:
+                    self.instances.pop(user_id, None)
+                    self._tasks.pop(user_id, None)
+            except Exception:
+                pass
 
     async def stop_for_user(self, user_id: int, mark_inactive: bool = True) -> bool:
         inst = self.instances.pop(user_id, None)
@@ -418,6 +538,15 @@ class SelfbotManager:
             ss = s.get("session_string")
             if not ss:
                 continue
+            # skip users with no diamonds (admins exempt)
+            if uid not in ADMIN_IDS:
+                try:
+                    diamonds = self.db.get_diamonds(uid, 100)
+                    if diamonds <= 0:
+                        log.info("Skipping restore for user_id=%s (no diamonds)", uid)
+                        continue
+                except Exception:
+                    pass
             try:
                 await self.start_for_user(uid, ss)
                 log.info("Restored session for user_id=%s", uid)
