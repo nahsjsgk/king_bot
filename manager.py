@@ -468,40 +468,36 @@ class UserbotInstance:
         async def msg_font_handler(event):
             try:
                 uid = self.user_id
-                if self.db.get_setting(uid, "msg_font_on", "off") != "on":
-                    return
                 font_key = self.db.get_setting(uid, "msg_font", "off") or "off"
+                font_on = self.db.get_setting(uid, "msg_font_on", "off") == "on"
+                # active if a font is selected AND (toggle is on OR toggle was never explicitly set but font was picked)
                 if not font_key or font_key == "off":
                     return
-                text = event.raw_text or ""
+                if not font_on:
+                    # auto-heal: if a font is selected but toggle is off, treat as on
+                    # (user selected a font from panel)
+                    self.db.set_setting(uid, "msg_font_on", "on")
+                    font_on = True
+                text = event.raw_text or event.text or ""
                 if not text:
                     return
-                # skip commands / control messages
                 st = text.strip()
                 if not st:
                     return
                 lower = st.lower()
+                # skip commands
                 if lower.startswith(('.', '/')):
                     return
-                # skip known text commands (exact or with args)
                 if lower in ('id', 'راهنما', 'پنل', 'اطلاعات'):
                     return
-                if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', '.انتقال الماس ')):
+                if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                     return
-                # skip if it looks like a bot command reply we just edited? no, outgoing only
                 styled = apply_font(st, font_key)
                 if styled == st:
                     return
-                # avoid re-edit loops / duplicates
-                if getattr(event.message, '_king_font_done', False):
-                    return
-                try:
-                    event.message._king_font_done = True
-                except Exception:
-                    pass
                 await event.edit(styled)
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("msg_font_handler error: %s", e)
 
 
 async def start_userbot_for_session(user_id: int, session_string: str, db: Database) -> UserbotInstance:

@@ -48,6 +48,9 @@ manager = None
 
 # Pending login states: {telegram_user_id: {"client": TelegramClient, "phone": str, "phone_code_hash": str}}
 pending_logins = {}
+# Simple pending input flags (more reliable than FSM for inline callbacks)
+pending_name_input: set = set()
+pending_bio_input: set = set()
 
 
 # ---------- main menu (KING) ----------
@@ -236,9 +239,12 @@ async def _cleanup_pending_login(uid: int):
 
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext):
-    await _cleanup_pending_login(message.from_user.id)
+    uid = message.from_user.id
+    await _cleanup_pending_login(uid)
+    pending_name_input.discard(uid)
+    pending_bio_input.discard(uid)
     await state.clear()
-    await message.answer("لغو شد.", reply_markup=main_menu_for(message.from_user.id))
+    await message.answer("لغو شد.", reply_markup=main_menu_for(uid))
 
 
 # ---------- noop / channel soon ----------
@@ -706,8 +712,8 @@ SECTIONS: List[Tuple[str, str, List[Tuple[str, str, str]]]] = [
         ("کپی پروفایل", "copyprofile_commands", "menu"),
         ("ساعت اسم", "name_clock_commands", "menu"),
         ("ساعت بیو", "bio_clock_commands", "menu"),
-        ("ست اسم", "set_name_commands", "menu"),
-        ("ست بیو", "set_bio_commands", "menu"),
+        ("فونت اسم", "set_name_commands", "menu"),
+        ("فونت بیو", "set_bio_commands", "menu"),
         ("فونت پیام", "font_commands", "menu"),
         ("عضویت اجباری پیوی", "force_join_commands", "menu"),
         ("ایموجی پریمیوم", "premium_emoji_commands", "menu"),
@@ -852,33 +858,33 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         base = db.get_setting(owner_id, "base_name", "") or "(تنظیم نشده)"
         nf = db.get_setting(owner_id, "name_font", "off") or "off"
         text = (
-            "ست اسم\n\n"
+            "فونت اسم\n\n"
             f"اسم فعلی: {base}\n"
-            f"فونت اسم: {FONT_LABELS.get(nf, 'خاموش')}\n"
+            f"فونت فعلی: {FONT_LABELS.get(nf, 'خاموش')}\n"
             f"نمونه: {apply_font(base if base != '(تنظیم نشده)' else 'King', nf)}\n\n"
             "✏️ برای تنظیم اسم دکمه زیر رو بزن (یا تو سلف: اسم <نام>)\n"
-            "🎨 یکی از فونت‌های زیر رو هم انتخاب کن:"
+            "🎨 یکی از فونت‌های زیر رو انتخاب کن (روی اسم اعمال میشه):"
         )
         rows = [[("✏️ تنظیم اسم", f"snp:{owner_id}")]]
         rows += _font_choice_rows(owner_id, "name")
         rows.append([("بازگشت", f"cmds_back:{owner_id}")])
-        return {"title":"ست اسم","text":text,"buttons":rows}
+        return {"title":"فونت اسم","text":text,"buttons":rows}
 
     if key == "set_bio_commands":
         base = db.get_setting(owner_id, "base_bio", "") or "(تنظیم نشده)"
         bf = db.get_setting(owner_id, "bio_font", "off") or "off"
         text = (
-            "ست بیو\n\n"
+            "فونت بیو\n\n"
             f"بیو فعلی: {base[:60]}\n"
-            f"فونت بیو: {FONT_LABELS.get(bf, 'خاموش')}\n"
+            f"فونت فعلی: {FONT_LABELS.get(bf, 'خاموش')}\n"
             f"نمونه: {apply_font((base if base != '(تنظیم نشده)' else 'King Bio')[:20], bf)}\n\n"
             "✏️ برای تنظیم بیو دکمه زیر رو بزن (یا تو سلف: بیو <متن>)\n"
-            "🎨 یکی از فونت‌های زیر رو هم انتخاب کن:"
+            "🎨 یکی از فونت‌های زیر رو انتخاب کن (روی بیو اعمال میشه):"
         )
         rows = [[("✏️ تنظیم بیو", f"sbp:{owner_id}")]]
         rows += _font_choice_rows(owner_id, "bio")
         rows.append([("بازگشت", f"cmds_back:{owner_id}")])
-        return {"title":"ست بیو","text":text,"buttons":rows}
+        return {"title":"فونت بیو","text":text,"buttons":rows}
 
     if key == "name_clock_commands":
         nf = db.get_setting(owner_id, "name_font", "off") or "off"
@@ -1368,11 +1374,16 @@ async def cb_set_name_prompt(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    await state.set_state(NameSetup.waiting_name)
-    await state.update_data(owner_id=owner_id)
-    await call.answer()
+    pending_name_input.add(owner_id)
+    pending_bio_input.discard(owner_id)
     try:
-        await call.bot.send_message(owner_id, "اسم جدید رو بفرست.\nبرای لغو /cancel بزن.")
+        await state.set_state(NameSetup.waiting_name)
+        await state.update_data(owner_id=owner_id)
+    except Exception:
+        pass
+    await call.answer("اسم جدید رو تو پیوی ربات بفرست", show_alert=True)
+    try:
+        await call.bot.send_message(owner_id, "✏️ اسم جدید رو بفرست.\n(برای لغو /cancel بزن)")
     except Exception:
         pass
 
@@ -1383,11 +1394,16 @@ async def cb_set_bio_prompt(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    await state.set_state(BioSetup.waiting_bio)
-    await state.update_data(owner_id=owner_id)
-    await call.answer()
+    pending_bio_input.add(owner_id)
+    pending_name_input.discard(owner_id)
     try:
-        await call.bot.send_message(owner_id, "بیو جدید رو بفرست.\nبرای لغو /cancel بزن.")
+        await state.set_state(BioSetup.waiting_bio)
+        await state.update_data(owner_id=owner_id)
+    except Exception:
+        pass
+    await call.answer("بیو جدید رو تو پیوی ربات بفرست", show_alert=True)
+    try:
+        await call.bot.send_message(owner_id, "✏️ بیو جدید رو بفرست.\n(برای لغو /cancel بزن)")
     except Exception:
         pass
 
@@ -1510,14 +1526,16 @@ async def cmd_set_panel_photo(message: Message):
 @router.message(NameSetup.waiting_name)
 async def name_setup_receive(message: Message, state: FSMContext):
     text = (message.text or "").strip()
+    uid = message.from_user.id
     if text.lower() in ("/cancel", "لغو"):
+        pending_name_input.discard(uid)
         await state.clear()
         await message.answer("لغو شد.")
         return
     if not text:
         await message.answer("اسم خالیه. یه اسم بفرست.")
         return
-    uid = message.from_user.id
+    pending_name_input.discard(uid)
     db.ensure_user(uid, message.from_user.full_name or "", message.from_user.username or "")
     if manager is None:
         db.set_setting(uid, "base_name", text[:64])
@@ -1532,14 +1550,16 @@ async def name_setup_receive(message: Message, state: FSMContext):
 @router.message(BioSetup.waiting_bio)
 async def bio_setup_receive(message: Message, state: FSMContext):
     text = (message.text or "").strip()
+    uid = message.from_user.id
     if text.lower() in ("/cancel", "لغو"):
+        pending_bio_input.discard(uid)
         await state.clear()
         await message.answer("لغو شد.")
         return
     if not text:
         await message.answer("بیو خالیه. یه متن بفرست.")
         return
-    uid = message.from_user.id
+    pending_bio_input.discard(uid)
     db.ensure_user(uid, message.from_user.full_name or "", message.from_user.username or "")
     if manager is None:
         db.set_setting(uid, "base_bio", text[:70])
@@ -1570,6 +1590,52 @@ async def reaction_emoji_receive(message: Message, state: FSMContext):
 
 @router.message()
 async def fallback(message: Message, state: FSMContext):
+    uid = message.from_user.id
+    text = (message.text or "").strip()
+
+    # Handle pending name/bio input (fallback for inline-callback FSM mismatch)
+    if uid in pending_name_input:
+        if text.lower() in ("/cancel", "لغو"):
+            pending_name_input.discard(uid)
+            await state.clear()
+            await message.answer("لغو شد.")
+            return
+        if not text:
+            await message.answer("اسم خالیه. یه اسم بفرست.")
+            return
+        pending_name_input.discard(uid)
+        db.ensure_user(uid, message.from_user.full_name or "", message.from_user.username or "")
+        if manager is None:
+            db.set_setting(uid, "base_name", text[:64])
+            await state.clear()
+            await message.answer("✅ اسم ذخیره شد (سلف فعال نیست).")
+            return
+        ok, msg = await manager.apply_name(uid, text)
+        await state.clear()
+        await message.answer(("✅ " if ok else "❌ ") + msg)
+        return
+
+    if uid in pending_bio_input:
+        if text.lower() in ("/cancel", "لغو"):
+            pending_bio_input.discard(uid)
+            await state.clear()
+            await message.answer("لغو شد.")
+            return
+        if not text:
+            await message.answer("بیو خالیه. یه متن بفرست.")
+            return
+        pending_bio_input.discard(uid)
+        db.ensure_user(uid, message.from_user.full_name or "", message.from_user.username or "")
+        if manager is None:
+            db.set_setting(uid, "base_bio", text[:70])
+            await state.clear()
+            await message.answer("✅ بیو ذخیره شد (سلف فعال نیست).")
+            return
+        ok, msg = await manager.apply_bio(uid, text)
+        await state.clear()
+        await message.answer(("✅ " if ok else "❌ ") + msg)
+        return
+
     current = await state.get_state()
     if current:
         await message.answer("لطفاً ورودی خواسته‌شده را ارسال کنید یا /cancel بزنید.")
