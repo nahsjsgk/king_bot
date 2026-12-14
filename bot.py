@@ -522,15 +522,36 @@ async def cb_self_status(call: CallbackQuery):
     db.ensure_user(call.from_user.id, call.from_user.full_name or "", call.from_user.username or "")
     u = db.get_user(call.from_user.id)
     await call.answer()
+    running = False
+    if manager is not None:
+        try:
+            running = manager.is_running(call.from_user.id)
+        except Exception:
+            running = False
+    session = db.get_session(call.from_user.id)
+    has_session = bool(session and session.get("session_string"))
+    diamonds = db.get_diamonds(call.from_user.id, 100)
+    is_adm = is_admin(call.from_user.id)
+
     if u and u.get("self_active") and (u.get("self_expiry") or 0) > now_ts():
         text = (
             "✅ <b>وضعیت سلف</b>\n\n"
             f"📱 شماره: <code>{html.escape(u.get('self_phone') or '—')}</code>\n"
             f"📅 انقضا: {fmt_expiry(u.get('self_expiry'))}\n"
-            f"⏳ باقی‌مانده: {max(0, (u['self_expiry'] - now_ts()) // 86400)} روز"
+            f"⏳ باقی‌مانده: {max(0, (u['self_expiry'] - now_ts()) // 86400)} روز\n"
+            f"⚙️ اجرا روی سرور: {'✅ روشن' if running else '❌ خاموش'}\n"
+            f"💎 الماس: {'نامحدود' if is_adm else str(diamonds)}\n"
+            f"🗂 سشن ذخیره: {'✅' if has_session else '❌'}"
         )
+        if not running:
+            text += "\n\n⚠️ سلف در دیتابیس فعال است ولی روی سرور اجرا نیست. دوباره فعالسازی/لاگین کن یا Deploy+Restart رو بزن."
     else:
-        text = "⚠️ سلف فعالی ندارید."
+        text = (
+            "⚠️ سلف فعالی ندارید.\n\n"
+            f"⚙️ اجرا روی سرور: {'✅ روشن' if running else '❌ خاموش'}\n"
+            f"💎 الماس: {'نامحدود' if is_adm else str(diamonds)}\n"
+            f"🗂 سشن ذخیره: {'✅' if has_session else '❌'}"
+        )
     await safe_edit(call.message, text, reply_markup=back_only("self_panel"))
 
 

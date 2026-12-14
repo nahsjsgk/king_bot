@@ -126,29 +126,35 @@ class UserbotInstance:
                 tstr = now.strftime("%H:%M")
 
                 # Diamond billing: 1 diamond per minute while selfbot is running (admins unlimited)
-                if uid not in ADMIN_IDS:
-                    remaining = self.db.get_diamonds(uid, 100)
-                    if remaining <= 0:
-                        log.info("User %s has no diamonds; stopping selfbot", uid)
-                        try:
-                            self.db.set_session_active(uid, False)
-                            self.db.set_self_active(uid, False, None)
-                        except Exception:
-                            pass
-                        try:
-                            await self.client.send_message('me', '⛔ موجودی الماس شما تمام شد و سلف متوقف شد.')
-                        except Exception:
-                            pass
-                        asyncio.create_task(self.client.disconnect())
-                        return
-                    self.db.deduct_diamond_minute(uid, 1, default_diamonds=100)
+                try:
+                    if uid not in ADMIN_IDS:
+                        remaining = self.db.get_diamonds(uid, 100)
+                        if remaining <= 0:
+                            log.info("User %s has no diamonds; stopping selfbot", uid)
+                            try:
+                                self.db.set_session_active(uid, False)
+                                self.db.set_self_active(uid, False, None)
+                            except Exception:
+                                pass
+                            try:
+                                await self.client.send_message('me', '⛔ موجودی الماس شما تمام شد و سلف متوقف شد.')
+                            except Exception:
+                                pass
+                            asyncio.create_task(self.client.disconnect())
+                            return
+                        self.db.deduct_diamond_minute(uid, 1, default_diamonds=100)
+                except Exception as e:
+                    log.warning("diamond billing error for %s: %s", uid, e)
 
                 # Auto online
-                if self.db.is_on(uid, "always_online"):
-                    try:
-                        await self.client(UpdateStatusRequest(offline=False))
-                    except Exception:
-                        pass
+                try:
+                    if self.db.is_on(uid, "always_online"):
+                        try:
+                            await self.client(UpdateStatusRequest(offline=False))
+                        except Exception:
+                            pass
+                except Exception as e:
+                    log.warning("always_online error for %s: %s", uid, e)
 
                 # Time/clock on name
                 if self.db.is_on(uid, "name_clock"):
@@ -194,7 +200,7 @@ class UserbotInstance:
             except asyncio.CancelledError:
                 return
             except Exception as e:
-                log.debug("background loop error: %s", e)
+                log.warning("background loop error: %s", e)
 
             # Sleep until next minute boundary, but wake periodically to catch toggle changes quickly
             now = iran_now()
