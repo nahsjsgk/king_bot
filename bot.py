@@ -833,7 +833,7 @@ def _font_menu_buttons(owner_id: int, target: str, back_cb: str) -> List[List[Tu
     return rows
 
 
-def _font_choice_rows(owner_id: int, target: str) -> List[List[Tuple[str,str]]]:
+def _font_choice_rows(owner_id: int, target: str, ret: str = "") -> List[List[Tuple[str,str]]]:
     # Return font choice rows (10 fonts + off) for target name/bio/msg.
     key_map = {"name": "name_font", "bio": "bio_font", "msg": "msg_font"}
     current = db.get_setting(owner_id, key_map[target], "off") or "off"
@@ -841,14 +841,16 @@ def _font_choice_rows(owner_id: int, target: str) -> List[List[Tuple[str,str]]]:
     row: List[Tuple[str,str]] = []
     for key, lbl in FONT_LIST:
         mark = "✓ " if current == key else ""
-        row.append((f"{mark}{font_preview(key, lbl)}", f"fn:{target}:{key}:{owner_id}"))
+        cb = f"fn:{target}:{key}:{owner_id}:{ret}" if ret else f"fn:{target}:{key}:{owner_id}"
+        row.append((f"{mark}{font_preview(key, lbl)}", cb))
         if len(row) == 2:
             rows.append(row)
             row = []
     if row:
         rows.append(row)
     off_mark = "✓ " if current == "off" else ""
-    rows.append([(f"{off_mark}خاموش (بدون فونت)", f"fn:{target}:off:{owner_id}")])
+    off_cb = f"fn:{target}:off:{owner_id}:{ret}" if ret else f"fn:{target}:off:{owner_id}"
+    rows.append([(f"{off_mark}خاموش (بدون فونت)", off_cb)])
     return rows
 
 
@@ -866,7 +868,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             "🎨 یکی از فونت‌های زیر رو انتخاب کن (روی اسم اعمال میشه):"
         )
         rows = [[("✏️ تنظیم اسم", f"snp:{owner_id}")]]
-        rows += _font_choice_rows(owner_id, "name")
+        rows += _font_choice_rows(owner_id, "name", "sn")
         rows.append([("بازگشت", f"cmds_back:{owner_id}")])
         return {"title":"فونت اسم","text":text,"buttons":rows}
 
@@ -882,7 +884,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             "🎨 یکی از فونت‌های زیر رو انتخاب کن (روی بیو اعمال میشه):"
         )
         rows = [[("✏️ تنظیم بیو", f"sbp:{owner_id}")]]
-        rows += _font_choice_rows(owner_id, "bio")
+        rows += _font_choice_rows(owner_id, "bio", "sb")
         rows.append([("بازگشت", f"cmds_back:{owner_id}")])
         return {"title":"فونت بیو","text":text,"buttons":rows}
 
@@ -900,7 +902,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             [(f"ساعت اسم: {on_off_label(owner_id,'name_clock')}", f"toggle:name_clock:{owner_id}")],
             [("✏️ تنظیم اسم پایه", f"snp:{owner_id}")],
         ]
-        rows += _font_choice_rows(owner_id, "name")
+        rows += _font_choice_rows(owner_id, "name", "nc")
         rows.append([("بازگشت", f"cmds_back:{owner_id}")])
         return {"title":"ساعت اسم","text":text,"buttons":rows}
 
@@ -916,7 +918,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
             [(f"ساعت بیو: {on_off_label(owner_id,'bio_clock')}", f"toggle:bio_clock:{owner_id}")],
             [("✏️ تنظیم بیو", f"sbp:{owner_id}")],
         ]
-        rows += _font_choice_rows(owner_id, "bio")
+        rows += _font_choice_rows(owner_id, "bio", "bc")
         rows.append([("بازگشت", f"cmds_back:{owner_id}")])
         return {"title":"ساعت بیو","text":text,"buttons":rows}
 
@@ -935,7 +937,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         # manual toggle still available
         label = f"فونت پیام: {'✓ ᴏɴ' if is_on_msg else '✗ ᴏꜰꜰ'}"
         rows.append([(label, f"toggle:msg_font_on:{owner_id}")])
-        rows += _font_choice_rows(owner_id, "msg")
+        rows += _font_choice_rows(owner_id, "msg", "fc")
         rows.append([("بازگشت", f"cmds_back:{owner_id}")])
         return {"title":"فونت پیام","text":text,"buttons":rows}
 
@@ -1274,9 +1276,17 @@ async def cb_set_reaction_emoji(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("fn:"))
 async def cb_set_font(call: CallbackQuery):
-    # fn:<target>:<font>:<owner_id>
+    # fn:<target>:<font>:<owner_id>[:ret]
     try:
-        _, target, font_key, uid_s = call.data.split(":", 3)
+        parts = call.data.split(":")
+        # parts: ['fn', target, font_key, uid, maybe_ret]
+        if len(parts) == 5:
+            _, target, font_key, uid_s, ret = parts
+        elif len(parts) == 4:
+            _, target, font_key, uid_s = parts
+            ret = ""
+        else:
+            raise ValueError("bad parts")
         owner_id = int(uid_s)
     except Exception:
         await call.answer("داده نامعتبر", show_alert=True)
@@ -1317,13 +1327,22 @@ async def cb_set_font(call: CallbackQuery):
 
     await call.answer(f"فونت تنظیم شد{applied_note} ✅")
 
-    # refresh menu
-    if target == "msg":
-        menu_key = "font_commands"
-    elif target == "name":
-        menu_key = "set_name_commands"
-    else:
-        menu_key = "set_bio_commands"
+    # refresh menu (return to same page)
+    ret_map = {
+        "sn": "set_name_commands",
+        "sb": "set_bio_commands",
+        "nc": "name_clock_commands",
+        "bc": "bio_clock_commands",
+        "fc": "font_commands",
+    }
+    menu_key = ret_map.get(ret)
+    if not menu_key:
+        if target == "msg":
+            menu_key = "font_commands"
+        elif target == "name":
+            menu_key = "set_name_commands"
+        else:
+            menu_key = "set_bio_commands"
     text, markup = build_submenu(owner_id, menu_key)
     try:
         if call.inline_message_id:

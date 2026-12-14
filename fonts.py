@@ -43,7 +43,8 @@ for key, label, up, lo, di in _FONTS_RAW:
     FONT_MAPS[key] = _build_map(up, lo, di)
     FONT_LIST.append((key, label))
 
-# Friendly short labels for buttons
+# Add Telegram Bold (works for Persian + English)
+FONT_LIST.append(("tg_bold", "Bold (پررنگ)"))
 FONT_LABELS: Dict[str, str] = {k: lbl for k, lbl in FONT_LIST}
 
 
@@ -160,6 +161,14 @@ def _apply_persian_style(text: str, font_key: str) -> str:
 def apply_font(text: str, font_key: str) -> str:
     if not text or not font_key or font_key == "off":
         return text
+    if font_key == "tg_bold":
+        # Telegram markdown bold marker; actual rendering handled by caller for messages.
+        # For name/bio (plain text fields) we fall back to sans_bold styling.
+        m = FONT_MAPS.get("sans_bold", {})
+        out = "".join(m.get(ch, ch) for ch in text)
+        if any(_is_arabic(ch) for ch in text):
+            out = _apply_persian_style(out, "sans_bold")
+        return out
     m = FONT_MAPS.get(font_key)
     if not m:
         return text

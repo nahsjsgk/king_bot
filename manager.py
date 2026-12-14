@@ -18,7 +18,7 @@ from telethon.tl.types import ReactionEmoji
 
 from config import API_ID, API_HASH, BOT_USERNAME, ADMIN_IDS, BOT_TOKEN
 from db import Database
-from fonts import apply_font
+from fonts import apply_font, _is_arabic, _apply_persian_style, FONT_MAPS
 import aiohttp
 
 log = logging.getLogger("king.userbot")
@@ -492,6 +492,24 @@ class UserbotInstance:
                     return
                 if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                     return
+                if font_key == "tg_bold":
+                    # Bold: markdown bold works for both Persian and English in messages
+                    try:
+                        await event.edit(f"**{st}**", parse_mode='md')
+                    except Exception:
+                        # fallback: unicode sans-bold
+                        from fonts import FONT_MAPS as _FM, _apply_persian_style as _aps
+                        m = _FM.get('sans_bold', {})
+                        styled = ''.join(m.get(ch, ch) for ch in st)
+                        if any(_is_arabic(ch) for ch in st):
+                            styled = _aps(styled, 'sans_bold')
+                        if styled and styled != st:
+                            try:
+                                await event.edit(styled)
+                            except Exception:
+                                pass
+                    return
+
                 styled = apply_font(st, font_key)
                 if styled == st:
                     return
