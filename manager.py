@@ -383,6 +383,48 @@ class UserbotInstance:
             else:
                 await event.edit(f"🆔 `{event.chat_id}`")
 
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^وضعیت ساعت$"))
+        async def clock_status_cmd(event):
+            uid = self.user_id
+            now = iran_now()
+            tstr = now.strftime("%H:%M")
+            nc = self.db.is_on(uid, "name_clock")
+            bc = self.db.is_on(uid, "bio_clock")
+            base_name = self.db.get_setting(uid, "base_name", "") or "(خالی)"
+            base_bio = self.db.get_setting(uid, "base_bio", "") or "(خالی)"
+            name_font = self.db.get_setting(uid, "name_font", "off") or "off"
+            lines = [
+                "⏰ وضعیت ساعت",
+                f"زمان ایران: {tstr}",
+                f"ساعت اسم: {'روشن' if nc else 'خاموش'}",
+                f"ساعت بیو: {'روشن' if bc else 'خاموش'}",
+                f"اسم پایه: {base_name}",
+                f"بیو پایه: {base_bio}",
+                f"فونت اسم: {name_font}",
+                f"سلف فعال: {self.running}",
+            ]
+            # try force apply
+            if nc:
+                try:
+                    font_key = self.db.get_setting(uid, "name_font", "off") or "off"
+                    styled_base = apply_font(base_name if base_name != "(خالی)" else "KING", font_key)
+                    name = f"{styled_base} | {tstr}"
+                    await event.client(UpdateProfileRequest(first_name=name[:64]))
+                    self._last_name_applied = name
+                    lines.append(f"✅ اسم آپدیت شد: {name[:40]}")
+                except Exception as e:
+                    lines.append(f"❌ خطا اسم: {e}")
+            if bc:
+                try:
+                    await event.client(UpdateProfileRequest(about=tstr[:70]))
+                    self._last_bio_applied = tstr
+                    lines.append(f"✅ بیو آپدیت شد: {tstr}")
+                except Exception as e:
+                    lines.append(f"❌ خطا بیو: {e}")
+            if not nc and not bc:
+                lines.append("ℹ️ هیچکدوم روشن نیست. از پنل روشنشون کن.")
+            await event.edit("\n".join(lines))
+
         @c.on(events.NewMessage(outgoing=True, pattern=r"^راهنما$"))
         async def help_cmd(event):
             await event.edit(
@@ -494,7 +536,7 @@ class UserbotInstance:
                 # skip commands
                 if lower.startswith(('.', '/')):
                     return
-                if lower in ('id', 'راهنما', 'پنل', 'اطلاعات'):
+                if lower in ('id', 'راهنما', 'پنل', 'اطلاعات', 'وضعیت ساعت'):
                     return
                 if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                     return
