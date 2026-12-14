@@ -283,7 +283,7 @@ class UserbotInstance:
                                 pass
                             now_ts_v = time.time()
                             last = self._forcejoin_warned.get(sender_id, 0)
-                            if now_ts_v - last > 60:
+                            if now_ts_v - last > 300:
                                 self._forcejoin_warned[sender_id] = now_ts_v
                                 try:
                                     await event.respond(f"برای ارسال پیام باید اول عضو این کانال/گپ بشی:\n{target}")
