@@ -1290,7 +1290,7 @@ def build_mines_board(owner_id: int, game: dict):
 
     if not over:
         label = f"💰 برداشت ({pot_disp})" if revealed else f"💰 برداشت ({pot_disp})"
-        kb_rows.append([InlineKeyboardButton(text=label, callback_data=f"minecash:{owner_id}", style="success")])
+        kb_rows.append([InlineKeyboardButton(text=label, callback_data=f"minecash:{owner_id}")])
     if over:
         kb_rows.append([InlineKeyboardButton(text="بستن", callback_data="noop")])
 
@@ -2015,11 +2015,12 @@ async def fallback(message: Message, state: FSMContext):
     return
 
 
-@router.callback_query(F.data.startswith("minepick:"))
+@router.callback_query(F.data.startswith("minepick"))
 async def mine_pick(call: CallbackQuery):
     try:
         try:
-            parts = call.data.split(":")
+            raw_data = (call.data or "").replace("minepick_", "minepick:")
+            parts = raw_data.split(":")
             owner_id = int(parts[1])
             idx = int(parts[2])
         except Exception:
@@ -2107,11 +2108,12 @@ async def mine_pick(call: CallbackQuery):
             pass
 
 
-@router.callback_query(F.data.startswith("minecash:"))
+@router.callback_query(F.data.startswith("minecash"))
 async def mine_cash(call: CallbackQuery):
     try:
         try:
-            owner_id = int(call.data.split(":", 1)[1])
+            raw_data = (call.data or "").replace("minecash_", "minecash:")
+            owner_id = int(raw_data.split(":", 1)[1])
         except Exception:
             await call.answer("داده نامعتبر", show_alert=True)
             return
