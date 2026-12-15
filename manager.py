@@ -5,6 +5,7 @@ Runs on the user's own Telegram account using a saved StringSession.
 import asyncio
 import logging
 import time
+import json
 import os
 import re
 from datetime import datetime, timezone, timedelta
@@ -1336,6 +1337,149 @@ class UserbotInstance:
                 lines.append("ℹ️ هیچکدوم روشن نیست. از پنل روشنشون کن.")
             await event.edit("\n".join(lines))
 
+        def _parse_int(s):
+            if s is None:
+                return None
+            fa = '۰۱۲۳۴۵۶۷۸۹'
+            ar = '٠١٢٣٤٥٦٧٨٩'
+            out = []
+            for ch in str(s):
+                if ch in fa:
+                    out.append(str(fa.index(ch)))
+                elif ch in ar:
+                    out.append(str(ar.index(ch)))
+                else:
+                    out.append(ch)
+            try:
+                return int(''.join(out))
+            except Exception:
+                return None
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.مین\s+([0-9۰-۹٠-٩]+)$"))
+        async def mines_game_cmd(event):
+            try:
+                m = re.match(r"^\.مین\s+([0-9۰-۹٠-٩]+)$", (event.raw_text or "").strip())
+                if not m:
+                    return
+                amount = _parse_int(m.group(1))
+                if not amount or amount <= 0:
+                    await event.edit("❌ مبلغ نامعتبره.")
+                    return
+                uid = self.user_id
+                # check balance
+                if uid not in ADMIN_IDS:
+                    bal = self.db.get_diamonds(uid, 100)
+                    if bal < amount:
+                        await event.edit(f"❌ موجودی کافی نیست.\n💎 موجودی شما: {bal} الماس")
+                        return
+                    self.db.add_diamonds(uid, -amount, default_diamonds=100)
+
+                import random, json as _json
+                mine_index = random.randint(0, 8)
+                game = {
+                    "owner_id": uid,
+                    "bet": amount,
+                    "pot": amount,
+                    "mine_index": mine_index,
+                    "revealed": [],
+                    "active": True,
+                    "chat_id": event.chat_id,
+                }
+                self.db.set_setting(uid, "mines_game", _json.dumps(game, ensure_ascii=False))
+
+                # open via inline bot
+                bot_entity = await self._get_bot_entity_cached()
+                results = await self.client.inline_query(bot_entity, f"mines:{uid}")
+                if not results:
+                    # refund
+                    if uid not in ADMIN_IDS:
+                        self.db.add_diamonds(uid, amount, default_diamonds=100)
+                    await event.edit("❌ نتیجه اینلاین پیدا نشد. مطمئن شو ربات inline فعاله.")
+                    return
+                try:
+                    await event.delete()
+                except Exception:
+                    pass
+                try:
+                    await results[0].click(event.chat_id)
+                except TypeError:
+                    await results[0].click(event.chat_id)
+            except Exception as e:
+                try:
+                    await event.edit(f"❌ خطا در شروع بازی: {e}")
+                except Exception:
+                    pass
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.کم\s+([0-9۰-۹٠-٩]+)$"))
+        async def deduct_diamonds_cmd(event):
+            try:
+                if not event.is_reply:
+                    await event.edit("❌ روی پیام کاربر ریپلای کن و بزن: .کم 3000")
+                    return
+                m = re.match(r"^\.کم\s+([0-9۰-۹٠-٩]+)$", (event.raw_text or "").strip())
+                if not m:
+                    return
+                amount = _parse_int(m.group(1))
+                if not amount or amount <= 0:
+                    await event.edit("❌ عدد نامعتبره.")
+                    return
+                reply = await event.get_reply_message()
+                target = await reply.get_sender()
+                if not target:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                target_id = int(getattr(target, 'id', 0))
+                if not target_id:
+                    await event.edit("❌ آیدی نامعتبر.")
+                    return
+                new_bal = self.db.add_diamonds(target_id, -amount, default_diamonds=100)
+                name = getattr(target, 'first_name', '') or str(target_id)
+                await event.edit(f"✅ {amount} الماس از {name} کم شد.\n💎 موجودی فعلی: {new_bal} الماس")
+            except Exception as e:
+                try:
+                    await event.edit(f"❌ خطا: {e}")
+                except Exception:
+                    pass
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^موجودی$"))
+        async def my_balance_cmd(event):
+            try:
+                uid = self.user_id
+                if uid in ADMIN_IDS:
+                    await event.edit("💎 موجودی شما: نامحدود (ادمین)")
+                    return
+                bal = self.db.get_diamonds(uid, 100)
+                await event.edit(f"💎 موجودی شما: {bal} الماس")
+            except Exception:
+                pass
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^موجودیش$"))
+        async def target_balance_cmd(event):
+            try:
+                if not event.is_reply:
+                    # show own balance as fallback
+                    uid = self.user_id
+                    if uid in ADMIN_IDS:
+                        await event.edit("💎 موجودی شما: نامحدود (ادمین)")
+                        return
+                    bal = self.db.get_diamonds(uid, 100)
+                    await event.edit(f"💎 موجودی شما: {bal} الماس")
+                    return
+                reply = await event.get_reply_message()
+                target = await reply.get_sender()
+                if not target:
+                    await event.edit("❌ کاربر پیدا نشد.")
+                    return
+                target_id = int(getattr(target, 'id', 0))
+                name = getattr(target, 'first_name', '') or str(target_id)
+                if target_id in ADMIN_IDS:
+                    await event.edit(f"💎 موجودی {name}: نامحدود (ادمین)")
+                    return
+                bal = self.db.get_diamonds(target_id, 100)
+                await event.edit(f"💎 موجودی {name}: {bal} الماس")
+            except Exception:
+                pass
+
         @c.on(events.NewMessage(outgoing=True, pattern=r"^راهنما$"))
         async def help_cmd(event):
             await event.edit(
@@ -1346,7 +1490,11 @@ class UserbotInstance:
                 "حساب <عبارت> — ماشین حساب\n"
                 "اطلاعات (ریپلای) — اطلاعات کاربر\n"
                 "id — آیدی\n"
-                ".انتقال الماس <تعداد> (ریپلای) — انتقال الماس"
+                "موجودی — موجودی شما\n"
+                "موجودیش (ریپلای) — موجودی طرف\n"
+                ".انتقال الماس <تعداد> (ریپلای) — انتقال الماس\n"
+                ".کم <تعداد> (ریپلای) — کم کردن الماس طرف\n"
+                ".مین <مبلغ> — بازی مین"
             )
 
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.انتقال\s+الماس\s+(\d+)$"))
@@ -1614,7 +1762,8 @@ class UserbotInstance:
                         'id','راهنما','پنل','اطلاعات','وضعیت ساعت','بلاک','آن بلاک','آنبلاک','انلاک',
                         'سکوت','حذف سکوت','پاکسازی','دشمن','حذف دشمن','لیست دشمن','دوست','حذف دوست','لیست دوست',
                         'کپی پروفایل','ریست پروفایل','قفل پیوی','قفل پیوی روشن','قفل پیوی خاموش','وضعیت قفل پیوی',
-                        'حذف پیام پیوی روشن','حذف پیام پیوی خاموش','حذف چت پیوی روشن','حذف چت پیوی خاموش'
+                        'حذف پیام پیوی روشن','حذف پیام پیوی خاموش','حذف چت پیوی روشن','حذف چت پیوی خاموش',
+                        'موجودی','موجودیش'
                     }
                     if st_old in bot_cmds or st_old.startswith('پاکسازی') or any(st_old.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                         return
@@ -1717,7 +1866,8 @@ class UserbotInstance:
                              'سکوت', 'حذف سکوت', 'پاکسازی', 'دشمن', 'حذف دشمن', 'لیست دشمن', 'دوست', 'حذف دوست', 'لیست دوست',
                              'کپی پروفایل', 'ریست پروفایل',
                              'قفل پیوی', 'قفل پیوی روشن', 'قفل پیوی خاموش', 'وضعیت قفل پیوی',
-                             'حذف پیام پیوی روشن', 'حذف پیام پیوی خاموش', 'حذف چت پیوی روشن', 'حذف چت پیوی خاموش'):
+                             'حذف پیام پیوی روشن', 'حذف پیام پیوی خاموش', 'حذف چت پیوی روشن', 'حذف چت پیوی خاموش',
+                             'موجودی', 'موجودیش'):
                     return
                 if lower.startswith('پاکسازی'):
                     return
