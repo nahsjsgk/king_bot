@@ -1289,7 +1289,7 @@ def build_mines_board(owner_id: int, game: dict):
     if not over:
         rows.append([InlineKeyboardButton(text=f"💰 برداشت ({pot_disp})", callback_data=f"mcash:{owner_id}")])
     else:
-        rows.append([InlineKeyboardButton(text="بستن", callback_data="noop")])
+        rows.append([InlineKeyboardButton(text="❌ بستن", callback_data=f"mclose:{owner_id}")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1559,12 +1559,53 @@ async def mine_cash_legacy(call: CallbackQuery):
     await call.answer(f"💰 برداشت شد: {pot_int} الماس", show_alert=True)
 
 
-@router.callback_query(F.data.startswith("mineclose"))
-async def mine_close_legacy(call: CallbackQuery):
+@router.callback_query(F.data.startswith("mclose:"))
+async def mine_close(call: CallbackQuery):
+    try:
+        owner_id = int((call.data or "").split(":", 1)[1])
+    except Exception:
+        owner_id = None
+    if owner_id is not None and call.from_user.id != owner_id:
+        await call.answer("این بازی مال تو نیست.", show_alert=True)
+        return
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text("🎮 بازی مین بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+        elif call.message:
+            await call.message.edit_text("🎮 بازی مین بسته شد.", reply_markup=None)
+    except Exception:
+        pass
     try:
         await call.answer("بسته شد")
     except Exception:
         pass
+
+
+@router.callback_query(F.data.startswith("mineclose"))
+async def mine_close_legacy(call: CallbackQuery):
+    try:
+        owner_id = None
+        raw = (call.data or "").replace("mineclose_", "mineclose:")
+        try:
+            owner_id = int(raw.split(":", 1)[1])
+        except Exception:
+            owner_id = None
+        if owner_id is not None and call.from_user.id != owner_id:
+            await call.answer("این بازی مال تو نیست.", show_alert=True)
+            return
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text("🎮 بازی مین بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+            elif call.message:
+                await call.message.edit_text("🎮 بازی مین بسته شد.", reply_markup=None)
+        except Exception:
+            pass
+        await call.answer("بسته شد")
+    except Exception:
+        try:
+            await call.answer()
+        except Exception:
+            pass
 
 
 # ---------- PANEL (inline + callbacks) ----------
