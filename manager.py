@@ -518,8 +518,10 @@ class UserbotInstance:
                     except Exception:
                         pass
 
-                # Auto reaction
-                if self.db.is_on(uid, "auto_reaction"):
+                # Auto reaction (normal / big)
+                auto_react = self.db.is_on(uid, "auto_reaction")
+                auto_react_big = self.db.is_on(uid, "auto_reaction_big")
+                if auto_react or auto_react_big:
                     emoji = (self.db.get_setting(uid, "reaction_emoji", "") or "").strip()
                     if emoji:
                         try:
@@ -527,7 +529,7 @@ class UserbotInstance:
                                 peer=event.chat_id,
                                 msg_id=event.id,
                                 reaction=[ReactionEmoji(emoticon=emoji)],
-                                big=False,
+                                big=bool(auto_react_big and not auto_react),
                                 add_to_recent=False
                             ))
                         except Exception as e:
@@ -824,24 +826,76 @@ class UserbotInstance:
                 self.db.set_setting(uid, "pv_lock_all", "off")
             await event.edit(("🔒 حذف پیام پیوی روشن شد." if new_val == "on" else "🔓 حذف پیام پیوی خاموش شد."))
 
-        @c.on(events.NewMessage(outgoing=True, pattern=r"^پاکسازی$"))
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^پاکسازی(?:\s+(\d+))?$"))
         async def clear_history_cmd(event):
-            if not event.is_private:
-                await event.edit("❌ این دستور فقط در پیوی کار می‌کنه.")
-                return
             try:
-                await event.edit("⏳ در حال پاکسازی...")
-                await event.client.delete_dialog(event.chat_id, revoke=True)
+                m = event.pattern_match
+                count = int(m.group(1)) if m and m.group(1) else None
+                chat_id = event.chat_id
+
+                if event.is_private:
+                    # If count specified, delete last N of my messages
+                    if count:
+                        await event.edit(f"⏳ در حال پاکسازی {count} پیام...")
+                        deleted = 0
+                        async for msg in event.client.iter_messages(chat_id, from_user='me', limit=count):
+                            try:
+                                await msg.delete()
+                                deleted += 1
+                            except Exception:
+                                pass
+                        try:
+                            await event.respond(f"✅ {deleted} پیام پاک شد.")
+                        except Exception:
+                            pass
+                        return
+                    # full clear in PV
+                    try:
+                        await event.edit("⏳ در حال پاکسازی...")
+                    except Exception:
+                        pass
+                    try:
+                        await event.client.delete_dialog(chat_id, revoke=True)
+                        return
+                    except Exception:
+                        # fallback: delete my own messages
+                        deleted = 0
+                        async for msg in event.client.iter_messages(chat_id, from_user='me', limit=1000):
+                            try:
+                                await msg.delete()
+                                deleted += 1
+                            except Exception:
+                                pass
+                        try:
+                            await event.respond(f"✅ پاکسازی انجام شد ({deleted} پیام).")
+                        except Exception:
+                            pass
+                        return
+
+                # Group/channel/supergroup: delete own messages
+                limit = count or 100
+                if limit > 1000:
+                    limit = 1000
+                try:
+                    await event.edit(f"⏳ در حال پاکسازی {limit} پیام من...")
+                except Exception:
+                    pass
+                deleted = 0
+                async for msg in event.client.iter_messages(chat_id, from_user='me', limit=limit):
+                    try:
+                        await msg.delete()
+                        deleted += 1
+                    except Exception:
+                        pass
+                try:
+                    await event.client.send_message(chat_id, f"✅ {deleted} پیام پاک شد.")
+                except Exception:
+                    pass
             except Exception as e:
                 try:
-                    # fallback: delete messages
-                    msgs = await event.client.get_messages(event.chat_id, limit=200)
-                    ids = [m.id for m in msgs]
-                    if ids:
-                        await event.client.delete_messages(event.chat_id, ids, revoke=True)
-                    await event.respond("✅ پاکسازی انجام شد.")
-                except Exception as e2:
-                    await event.respond(f"❌ خطا در پاکسازی: {e2}")
+                    await event.respond(f"❌ خطا در پاکسازی: {e}")
+                except Exception:
+                    pass
 
         @c.on(events.NewMessage(outgoing=True, pattern=r"^کپی پروفایل$"))
         async def copy_profile_cmd(event):
@@ -1239,7 +1293,7 @@ class UserbotInstance:
             except Exception:
                 pass
 
-        @c.on(events.MessageEdited(incoming=True))
+        @c.on(events.MessageEdited())
         async def on_message_edited(event):
             try:
                 uid = self.user_id
@@ -1247,15 +1301,32 @@ class UserbotInstance:
                     return
                 if not event.is_private:
                     return
-                # ignore our own edits (font/commands/etc.)
-                if getattr(event, 'out', False):
-                    return
+                # skip font-handler / bot-programmatic edits
                 if event.id in getattr(self, '_skip_save_edit_ids', set()):
                     try:
                         self._skip_save_edit_ids.discard(event.id)
                     except Exception:
                         pass
                     return
+                is_out = bool(getattr(event, 'out', False))
+                old = self._msg_cache.get((event.chat_id, event.id), {})
+                old_text = old.get("text") or "(نامشخص)"
+                # For outgoing edits: ignore bot/command edits, but allow real manual user edits.
+                if is_out:
+                    st_old = (old.get("text") or "").strip().lower()
+                    if st_old.startswith(('.', '/')):
+                        return
+                    bot_cmds = {
+                        'id','راهنما','پنل','اطلاعات','وضعیت ساعت','بلاک','آن بلاک','آنبلاک','انلاک',
+                        'سکوت','حذف سکوت','پاکسازی','دشمن','حذف دشمن','لیست دشمن','دوست','حذف دوست','لیست دوست',
+                        'کپی پروفایل','ریست پروفایل','قفل پیوی','قفل پیوی روشن','قفل پیوی خاموش','وضعیت قفل پیوی',
+                        'حذف پیام پیوی روشن','حذف پیام پیوی خاموش','حذف چت پیوی روشن','حذف چت پیوی خاموش'
+                    }
+                    if st_old in bot_cmds or st_old.startswith('پاکسازی') or any(st_old.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
+                        return
+                    # if we don't have old cache, be conservative for outgoing (likely bot edit)
+                    if not old.get("text"):
+                        return
                 sender = None
                 try:
                     sender = await event.get_sender()
@@ -1266,9 +1337,7 @@ class UserbotInstance:
                     sender_id = getattr(sender, 'id', '')
                 else:
                     sender_id = getattr(event, 'sender_id', None) or getattr(event, 'chat_id', '')
-                    name = "من (خودم)" if sender_id == uid else str(sender_id)
-                old = self._msg_cache.get((event.chat_id, event.id), {})
-                old_text = old.get("text") or "(نامشخص)"
+                    name = "من (خودم)" if str(sender_id) == str(uid) else str(sender_id)
                 new_text = (event.raw_text or "")[:500]
                 # update cache (preserve media info)
                 self._msg_cache[(event.chat_id, event.id)] = {
@@ -1349,6 +1418,8 @@ class UserbotInstance:
                              'کپی پروفایل', 'ریست پروفایل',
                              'قفل پیوی', 'قفل پیوی روشن', 'قفل پیوی خاموش', 'وضعیت قفل پیوی',
                              'حذف پیام پیوی روشن', 'حذف پیام پیوی خاموش', 'حذف چت پیوی روشن', 'حذف چت پیوی خاموش'):
+                    return
+                if lower.startswith('پاکسازی'):
                     return
                 if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                     return

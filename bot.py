@@ -1072,7 +1072,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         },
         "auto_seen_commands": {"title":"سین خودکار","text":("سین خودکار\n\nپیام‌های دریافتی شما به صورت خودکار سین می‌شوند. برای هر جا می‌توانی جداگانه روشن یا خاموشش کنی.\n\nوضعیت فعلی:\n"+f"چنل‌ها: {on_off_fa(owner_id,'seen_ch')}\n"+f"گروه‌ها: {on_off_fa(owner_id,'seen_gr')}\n"+f"پیوی‌ها: {on_off_fa(owner_id,'seen_pv')}\n"+f"ربات‌ها: {on_off_fa(owner_id,'seen_bot')}"),"buttons":[[(f"سین چنل‌ها: {on_off_label(owner_id,'seen_ch')}",f"toggle:seen_ch:{owner_id}"),(f"سین گروه‌ها: {on_off_label(owner_id,'seen_gr')}",f"toggle:seen_gr:{owner_id}")],[(f"سین پیوی‌ها: {on_off_label(owner_id,'seen_pv')}",f"toggle:seen_pv:{owner_id}"),(f"سین ربات‌ها: {on_off_label(owner_id,'seen_bot')}",f"toggle:seen_bot:{owner_id}")],[("روشن کردن همه",f"seen_all:on:{owner_id}"),("خاموش کردن همه",f"seen_all:off:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "save_message_commands": {"title":"ذخیره پیام","text":("ذخیره پیام\n\nپیام‌های پیوی که پاک یا ادیت می‌شوند در Saved Messages ذخیره می‌شوند.\n\n"+f"پیام پاک‌شده: {on_off_fa(owner_id,'save_del')}\n"+f"پیام ویرایش‌شده: {on_off_fa(owner_id,'save_edit')}\n\n"+"• پیام پاک‌شده: متن و مدیای پیام پاک‌شده ذخیره میشه.\n• پیام ویرایش‌شده: متن قبل و بعد از ادیت ذخیره میشه."),"buttons":[[(f"پیام پاک‌شده: {on_off_label(owner_id,'save_del')}",f"toggle:save_del:{owner_id}")],[(f"پیام ویرایش‌شده: {on_off_label(owner_id,'save_edit')}",f"toggle:save_edit:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "clear_commands": {"title":"پاکسازی","text":"پاکسازی\n\nتاریخچه چت پیوی رو به‌صورت کامل پاک کن.\nدر پیوی موردنظر بزن: پاکسازی","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "clear_commands": {"title":"پاکسازی","text":"پاکسازی\n\nپاک کردن پیام‌های شما در چت.\n\n• پاکسازی → در پیوی پاکسازی کامل / در گروه حذف پیام‌های من\n• پاکسازی 50 → حذف ۵۰ پیام آخر من\n\nاین دستور رو در همون چت بزن.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "online_commands": {"title":"همیشه آنلاین","text":f"همیشه آنلاین\n\nوضعیت: {on_off_fa(owner_id,'always_online')}\n\nوقتی روشن باشه اکانت همیشه آنلاین می‌مونه.","buttons":[[(f"همیشه آنلاین: {on_off_label(owner_id,'always_online')}",f"toggle:always_online:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "block_commands": {"title":"بلاک","text":"بلاک\n\nبرای بلاک کردن کاربر روی پیامش ریپلای کن و بزن: بلاک\nبرای آنبلاک: آنبلاک","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "enemy_commands": {"title":"دشمنان","text":"دشمنان\n\nریپلای + «دشمن» برای افزودن.\nریپلای + «حذف دشمن» برای حذف.\n«لیست دشمن» برای نمایش لیست.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -1098,7 +1098,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "banner_commands": {"title":"بنر خودکار","text":f"بنر خودکار\n\nوضعیت: {on_off_fa(owner_id,'banner')}","buttons":[[(f"بنر خودکار: {on_off_label(owner_id,'banner')}",f"toggle:banner:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "custom_auto_commands": {"title":"خودکار دلخواه","text":"خودکار دلخواه\n\nتنظیم پیام/اکشن خودکار سفارشی.","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "first_comment_commands": {"title":"کامنت اول","text":f"کامنت اول\n\nوضعیت: {on_off_fa(owner_id,'first_comment')}","buttons":[[(f"کامنت اول: {on_off_label(owner_id,'first_comment')}",f"toggle:first_comment:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "reaction_commands": {"title":"ریکت خودکار","text":f"ریکت خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_reaction')}\nایموجی: {db.get_setting(owner_id, 'reaction_emoji', '') or 'تنظیم نشده'}","buttons":[[(f"ریکت خودکار: {on_off_label(owner_id,'auto_reaction')}",f"toggle:auto_reaction:{owner_id}")],[("تغییر ایموجی",f"set_reaction_emoji:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "reaction_commands": {"title":"ریکت خودکار","text":("ریکت خودکار\n\n"+f"ری‌اکشن عادی: {on_off_fa(owner_id,'auto_reaction')}\n"+f"ری‌اکشن بزرگ: {on_off_fa(owner_id,'auto_reaction_big')}\n"+f"ایموجی: {db.get_setting(owner_id, 'reaction_emoji', '') or 'تنظیم نشده'}\n\n"+"فقط یکی از حالت‌های عادی یا بزرگ می‌تونه روشن باشه (ایموجی مشترکه)."),"buttons":[[(f"ریکت خودکار: {on_off_label(owner_id,'auto_reaction')}",f"toggle:auto_reaction:{owner_id}")],[(f"ریکت بزرگ: {on_off_label(owner_id,'auto_reaction_big')}",f"toggle:auto_reaction_big:{owner_id}")],[("تغییر ایموجی",f"set_reaction_emoji:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "calculator_commands": {"title":"ماشین حساب","text":"ماشین حساب\n\nاستفاده:\nحساب 2+2*5","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "voice_convert": {"title":"تبدیل متن به ویس","text":"تبدیل متن به ویس\n\nریپلای روی متن و بزن: ویس","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "font_commands": {"title":"فونت پیام","text":f"فونت پیام\n\nوضعیت: {on_off_fa(owner_id,'font_mode')}\n\nفونت‌های تزئینی برای پیام‌ها.","buttons":[[(f"فونت پیام: {on_off_label(owner_id,'font_mode')}",f"toggle:font_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -1225,7 +1225,7 @@ def find_menu_for_toggle(setting: str) -> Optional[str]:
         "name_clock":"name_clock_commands","bio_clock":"bio_clock_commands","force_join":"force_join_commands","premium_emoji":"premium_emoji_commands",
         "auto_mew":"auto_mew_commands","auto_pishi":"auto_pishi_commands","auto_fish":"auto_fish_commands",
         "auto_reply":"auto_reply_commands","secretary":"secretary_commands","tabchi":"tabchi_commands","banner":"banner_commands",
-        "first_comment":"first_comment_commands","auto_reaction":"reaction_commands","font_mode":"font_commands","ai_mode":"ai_commands","nl_commands":"selfnl_commands",
+        "first_comment":"first_comment_commands","auto_reaction":"reaction_commands","auto_reaction_big":"reaction_commands","font_mode":"font_commands","ai_mode":"ai_commands","nl_commands":"selfnl_commands",
     }
     return mapping.get(setting)
 
@@ -1609,26 +1609,35 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
         if not any_on:
             db.set_setting(owner_id, "pv_lock_all", "off")
 
-    # Special: auto_reaction asks for emoji when enabled
+    # Auto-reaction mutual exclusion (shared emoji)
     if setting == "auto_reaction" and new_state:
-        await call.answer("روشن شد — ایموجی رو بفرست")
-        menu_key = find_menu_for_toggle(setting)
-        if menu_key:
-            text, markup = build_submenu(owner_id, menu_key)
+        db.set_setting(owner_id, "auto_reaction_big", "off")
+    if setting == "auto_reaction_big" and new_state:
+        db.set_setting(owner_id, "auto_reaction", "off")
+
+    # Special: auto_reaction asks for emoji when enabled (if not set)
+    if setting in ("auto_reaction", "auto_reaction_big") and new_state:
+        emoji = (db.get_setting(owner_id, "reaction_emoji", "") or "").strip()
+        if not emoji:
+            await call.answer("روشن شد — ایموجی رو بفرست")
+            menu_key = find_menu_for_toggle(setting)
+            if menu_key:
+                text, markup = build_submenu(owner_id, menu_key)
+                try:
+                    if call.inline_message_id:
+                        await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+                    else:
+                        await call.message.edit_text(text, reply_markup=markup)
+                except Exception:
+                    pass
+            await state.set_state(ReactionSetup.waiting_emoji)
+            await state.update_data(owner_id=owner_id)
             try:
-                if call.inline_message_id:
-                    await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
-                else:
-                    await call.message.edit_text(text, reply_markup=markup)
+                await call.bot.send_message(owner_id, "ایموجی ری‌اکشن رو بفرست (مثلاً ❤️ یا 🔥).\nبرای لغو /cancel بزن.")
             except Exception:
                 pass
-        await state.set_state(ReactionSetup.waiting_emoji)
-        await state.update_data(owner_id=owner_id)
-        try:
-            await call.bot.send_message(owner_id, "ایموجی ری‌اکشن رو بفرست (مثلاً ❤️ یا 🔥).\nبرای لغو /cancel بزن.")
-        except Exception:
-            pass
-        return
+            return
+        # emoji already set, just refresh menu
 
     await call.answer("روشن شد" if new_state else "خاموش شد")
     menu_key = find_menu_for_toggle(setting)
