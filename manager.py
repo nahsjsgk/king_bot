@@ -1355,6 +1355,40 @@ class UserbotInstance:
             except Exception:
                 return None
 
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^(?:\.?برداشت|cashout)$"))
+        async def mines_cashout_text_cmd(event):
+            try:
+                uid = self.user_id
+                raw = self.db.get_setting(uid, "mines_game", "")
+                if not raw:
+                    return
+                try:
+                    game = json.loads(raw)
+                except Exception:
+                    return
+                if not game.get("active") or game.get("over"):
+                    return
+                revealed = [int(x) for x in game.get("revealed", [])]
+                pot = float(game.get("pot", game.get("bet", 0)))
+                pot_int = int(pot)
+                if pot_int < 0:
+                    pot_int = 0
+                game["over"] = True
+                game["active"] = False
+                game["cashout"] = True
+                game["pot"] = pot_int
+                self.db.set_setting(uid, "mines_game", json.dumps(game, ensure_ascii=False))
+                try:
+                    self.db.add_diamonds(uid, pot_int, default_diamonds=100)
+                except Exception:
+                    pass
+                try:
+                    await event.edit(f"💰 برداشت شد!\n\nمبلغ برداشت: {pot_int} الماس\nتعداد خانه‌های درست: {len(revealed)}")
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.مین\s+([0-9۰-۹٠-٩]+)$"))
         async def mines_game_cmd(event):
             try:
@@ -1867,7 +1901,7 @@ class UserbotInstance:
                              'کپی پروفایل', 'ریست پروفایل',
                              'قفل پیوی', 'قفل پیوی روشن', 'قفل پیوی خاموش', 'وضعیت قفل پیوی',
                              'حذف پیام پیوی روشن', 'حذف پیام پیوی خاموش', 'حذف چت پیوی روشن', 'حذف چت پیوی خاموش',
-                             'موجودی', 'موجودیش'):
+                             'موجودی', 'موجودیش', 'برداشت', 'cashout'):
                     return
                 if lower.startswith('پاکسازی'):
                     return
