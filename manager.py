@@ -90,6 +90,9 @@ class UserbotInstance:
         self._known_auth_hashes = None
         self._last_antilogin_check = None
         self._skip_save_edit_ids = set()  # msg ids edited by font handler etc.
+        self._premium_emoji_skip_ids = set()  # msg ids already processed for premium emoji
+        self._skip_outgoing_transform_ids = set()  # msg ids already transformed (font/premium)
+        self._skip_save_delete_ids = set()  # msg ids deleted by bot itself (premium replace etc.)
 
     async def start(self):
         if not API_ID or not API_HASH:
@@ -964,6 +967,12 @@ class UserbotInstance:
         async def premium_emoji_apply_handler(event):
             try:
                 uid = self.user_id
+                if event.id in getattr(self, '_skip_outgoing_transform_ids', set()):
+                    try:
+                        self._skip_outgoing_transform_ids.discard(event.id)
+                    except Exception:
+                        pass
+                    return
                 txt = (event.raw_text or "")
                 st = txt.strip()
                 if not st:
@@ -993,13 +1002,23 @@ class UserbotInstance:
                 entities = _build_premium_entities(txt, mapping)
                 if not entities:
                     return
+                reply_to = event.reply_to_msg_id if getattr(event.message, 'reply_to_msg_id', None) else None
                 try:
-                    self._skip_save_edit_ids.add(event.id)
-                    if len(self._skip_save_edit_ids) > 500:
-                        self._skip_save_edit_ids = set(list(self._skip_save_edit_ids)[-200:])
+                    self._skip_save_delete_ids.add(event.id)
                 except Exception:
                     pass
-                await event.edit(txt, formatting_entities=entities)
+                try:
+                    await event.delete()
+                except Exception:
+                    pass
+                sent = await event.client.send_message(event.chat_id, txt, formatting_entities=entities, reply_to=reply_to)
+                try:
+                    if sent and getattr(sent, 'id', None):
+                        self._skip_outgoing_transform_ids.add(sent.id)
+                        if len(self._skip_outgoing_transform_ids) > 500:
+                            self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -1380,6 +1399,12 @@ class UserbotInstance:
                 if not deleted_ids:
                     return
                 for mid in deleted_ids[:10]:
+                    if mid in getattr(self, '_skip_save_delete_ids', set()):
+                        try:
+                            self._skip_save_delete_ids.discard(mid)
+                        except Exception:
+                            pass
+                        continue
                     cached = None
                     if chat_id:
                         cached = self._msg_cache.get((chat_id, mid))
@@ -1582,6 +1607,12 @@ class UserbotInstance:
         async def msg_font_handler(event):
             try:
                 uid = self.user_id
+                if event.id in getattr(self, '_skip_outgoing_transform_ids', set()):
+                    try:
+                        self._skip_outgoing_transform_ids.discard(event.id)
+                    except Exception:
+                        pass
+                    return
                 font_key = self.db.get_setting(uid, "msg_font", "off") or "off"
                 font_on = self.db.get_setting(uid, "msg_font_on", "off") == "on"
                 # active if a font is selected AND (toggle is on OR toggle was never explicitly set but font was picked)
@@ -1629,18 +1660,35 @@ class UserbotInstance:
                 if font_key == "tg_bold":
                     # Bold: markdown bold works for both Persian and English in messages
                     final_text = f"**{st}**"
-                    premium_entities = _build_premium_entities(final_text, premium_map)
+                    premium_entities_plain = _build_premium_entities(st, premium_map)
                     try:
-                        _mark_skip_edit(event.id)
-                        if premium_entities:
+                        if premium_entities_plain:
                             # can't mix parse_mode markdown with custom emoji entities reliably; send as plain bold via entities
                             try:
                                 from telethon.tl.types import MessageEntityBold
-                                bold_entity = MessageEntityBold(offset=0, length=len(final_text.encode('utf-16-le')) // 2)
-                                await event.edit(final_text, formatting_entities=[bold_entity] + premium_entities)
+                                bold_entity = MessageEntityBold(offset=0, length=len(st.encode('utf-16-le')) // 2)
+                                reply_to = event.reply_to_msg_id if getattr(event.message, 'reply_to_msg_id', None) else None
+                                try:
+                                    self._skip_save_delete_ids.add(event.id)
+                                except Exception:
+                                    pass
+                                try:
+                                    await event.delete()
+                                except Exception:
+                                    pass
+                                sent = await event.client.send_message(event.chat_id, st, formatting_entities=[bold_entity] + premium_entities_plain, reply_to=reply_to)
+                                try:
+                                    if sent and getattr(sent, 'id', None):
+                                        self._skip_outgoing_transform_ids.add(sent.id)
+                                        if len(self._skip_outgoing_transform_ids) > 500:
+                                            self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
+                                except Exception:
+                                    pass
                             except Exception:
+                                _mark_skip_edit(event.id)
                                 await event.edit(final_text, parse_mode='md')
                         else:
+                            _mark_skip_edit(event.id)
                             await event.edit(final_text, parse_mode='md')
                     except Exception:
                         # fallback: unicode sans-bold
@@ -1651,11 +1699,27 @@ class UserbotInstance:
                             styled = _aps(styled, 'sans_bold')
                         if styled and styled != st:
                             try:
-                                _mark_skip_edit(event.id)
                                 pents = _build_premium_entities(styled, premium_map)
                                 if pents:
-                                    await event.edit(styled, formatting_entities=pents)
+                                    reply_to = event.reply_to_msg_id if getattr(event.message, 'reply_to_msg_id', None) else None
+                                    try:
+                                        self._skip_save_delete_ids.add(event.id)
+                                    except Exception:
+                                        pass
+                                    try:
+                                        await event.delete()
+                                    except Exception:
+                                        pass
+                                    sent = await event.client.send_message(event.chat_id, styled, formatting_entities=pents, reply_to=reply_to)
+                                    try:
+                                        if sent and getattr(sent, 'id', None):
+                                            self._skip_outgoing_transform_ids.add(sent.id)
+                                            if len(self._skip_outgoing_transform_ids) > 500:
+                                                self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
+                                    except Exception:
+                                        pass
                                 else:
+                                    _mark_skip_edit(event.id)
                                     await event.edit(styled)
                             except Exception:
                                 pass
@@ -1665,10 +1729,26 @@ class UserbotInstance:
                 premium_entities = _build_premium_entities(styled, premium_map)
                 if styled == st and not premium_entities:
                     return
-                _mark_skip_edit(event.id)
                 if premium_entities:
-                    await event.edit(styled, formatting_entities=premium_entities)
+                    reply_to = event.reply_to_msg_id if getattr(event.message, 'reply_to_msg_id', None) else None
+                    try:
+                        self._skip_save_delete_ids.add(event.id)
+                    except Exception:
+                        pass
+                    try:
+                        await event.delete()
+                    except Exception:
+                        pass
+                    sent = await event.client.send_message(event.chat_id, styled, formatting_entities=premium_entities, reply_to=reply_to)
+                    try:
+                        if sent and getattr(sent, 'id', None):
+                            self._skip_outgoing_transform_ids.add(sent.id)
+                            if len(self._skip_outgoing_transform_ids) > 500:
+                                self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
+                    except Exception:
+                        pass
                 else:
+                    _mark_skip_edit(event.id)
                     await event.edit(styled)
             except Exception as e:
                 log.debug("msg_font_handler error: %s", e)
