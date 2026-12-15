@@ -826,6 +826,154 @@ class UserbotInstance:
                 self.db.set_setting(uid, "pv_lock_all", "off")
             await event.edit(("🔒 حذف پیام پیوی روشن شد." if new_val == "on" else "🔓 حذف پیام پیوی خاموش شد."))
 
+        def _get_premium_emoji_map(self_uid):
+            items = self.db.list_all(self_uid, "premium_emoji")
+            mapping = {}
+            for it in items:
+                k = (it.get('item_key') or '').strip()
+                v = (it.get('item_value') or '').strip()
+                if k and v:
+                    mapping[k] = v
+            return mapping
+
+        def _build_premium_entities(text, mapping):
+            if not mapping or not text:
+                return []
+            try:
+                from telethon.tl.types import MessageEntityCustomEmoji
+            except Exception:
+                return []
+            entities = []
+            for simple, doc_id in mapping.items():
+                if not simple or not doc_id:
+                    continue
+                start = 0
+                while True:
+                    idx = text.find(simple, start)
+                    if idx == -1:
+                        break
+                    try:
+                        utf16_offset = len(text[:idx].encode('utf-16-le')) // 2
+                        utf16_len = len(simple.encode('utf-16-le')) // 2
+                        entities.append(MessageEntityCustomEmoji(offset=utf16_offset, length=utf16_len, document_id=int(doc_id)))
+                    except Exception:
+                        pass
+                    start = idx + len(simple)
+            # remove overlaps (keep first)
+            entities.sort(key=lambda e: (e.offset, -(e.length)))
+            filtered = []
+            last_end = -1
+            for e in entities:
+                if e.offset < last_end:
+                    continue
+                filtered.append(e)
+                last_end = e.offset + e.length
+            return filtered
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.تنظیم ایموجی پریمیوم\s+(.+)$"))
+        async def set_premium_emoji_cmd(event):
+            if event.chat_id != self.user_id:
+                return
+            try:
+                raw = event.raw_text or ""
+                prefix = ".تنظیم ایموجی پریمیوم "
+                custom = None
+                for ent in (event.message.entities or []):
+                    if type(ent).__name__ == 'MessageEntityCustomEmoji':
+                        custom = ent
+                        break
+                if not custom:
+                    await event.edit("❌ ایموجی پریمیوم پیدا نشد.\nمثال: .تنظیم ایموجی پریمیوم 🔥(ایموجی پریمیوم)")
+                    return
+                # remove premium emoji span from full text (utf-16 offsets)
+                b = raw.encode('utf-16-le')
+                off = custom.offset * 2
+                ln = custom.length * 2
+                simple_text = (b[:off] + b[off+ln:]).decode('utf-16-le', errors='ignore')
+                if simple_text.startswith(prefix):
+                    simple_text = simple_text[len(prefix):]
+                simple_text = simple_text.strip()
+                # Also remove any variation selector spaces
+                simple_text = simple_text.replace('\ufe0f', '').strip() or simple_text.strip()
+                if not simple_text:
+                    await event.edit("❌ ایموجی ساده رو هم کنار ایموجی پریمیوم بفرست.\nمثال: .تنظیم ایموجی پریمیوم 🔥⭐")
+                    return
+                self.db.list_add(self.user_id, "premium_emoji", simple_text, str(custom.document_id))
+                await event.edit(f"✅ تنظیم شد: {simple_text} → ایموجی پریمیوم ({custom.document_id})")
+            except Exception as e:
+                await event.edit(f"❌ خطا: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.حذف ایموجی پریمیوم\s+(.+)$"))
+        async def del_premium_emoji_cmd(event):
+            if event.chat_id != self.user_id:
+                return
+            try:
+                arg = (event.pattern_match.group(1) or '').strip()
+                arg_norm = arg.replace('\ufe0f', '').strip() or arg
+                # try exact and normalized
+                self.db.list_remove(self.user_id, "premium_emoji", arg)
+                self.db.list_remove(self.user_id, "premium_emoji", arg_norm)
+                await event.edit(f"✅ حذف شد: {arg_norm}")
+            except Exception as e:
+                await event.edit(f"❌ خطا: {e}")
+
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.لیست ایموجی پریمیوم$"))
+        async def list_premium_emoji_cmd(event):
+            if event.chat_id != self.user_id:
+                return
+            items = self.db.list_all(self.user_id, "premium_emoji")
+            if not items:
+                await event.edit("لیست ایموجی پریمیوم خالیه.")
+                return
+            lines = ["⭐️ لیست ایموجی پریمیوم:"]
+            for it in items[:50]:
+                k = it.get('item_key', '')
+                v = it.get('item_value', '')
+                lines.append(f"• {k} → {v}")
+            await event.edit("\n".join(lines))
+
+        @c.on(events.NewMessage(outgoing=True))
+        async def premium_emoji_apply_handler(event):
+            try:
+                uid = self.user_id
+                if not self.db.is_on(uid, "premium_emoji"):
+                    return
+                txt = (event.raw_text or "")
+                st = txt.strip()
+                if not st:
+                    return
+                lower = st.lower()
+                # skip commands
+                if lower.startswith(('.', '/')) or lower.startswith('پاکسازی'):
+                    return
+                # skip known command texts
+                if lower in ('id','راهنما','پنل','اطلاعات','وضعیت ساعت','بلاک','آن بلاک','آنبلاک','انلاک',
+                             'سکوت','حذف سکوت','دشمن','حذف دشمن','لیست دشمن','دوست','حذف دوست','لیست دوست',
+                             'کپی پروفایل','ریست پروفایل','قفل پیوی','قفل پیوی روشن','قفل پیوی خاموش','وضعیت قفل پیوی',
+                             'حذف پیام پیوی روشن','حذف پیام پیوی خاموش','حذف چت پیوی روشن','حذف چت پیوی خاموش'):
+                    return
+                # if font handler is active, let font handler handle it
+                font_key = self.db.get_setting(uid, "msg_font", "off") or "off"
+                if font_key and font_key != "off":
+                    return
+                mapping = _get_premium_emoji_map(uid)
+                if not mapping:
+                    return
+                if not any(k in txt for k in mapping.keys()):
+                    return
+                entities = _build_premium_entities(txt, mapping)
+                if not entities:
+                    return
+                try:
+                    self._skip_save_edit_ids.add(event.id)
+                    if len(self._skip_save_edit_ids) > 500:
+                        self._skip_save_edit_ids = set(list(self._skip_save_edit_ids)[-200:])
+                except Exception:
+                    pass
+                await event.edit(txt, formatting_entities=entities)
+            except Exception:
+                pass
+
         @c.on(events.NewMessage(outgoing=True, pattern=r"^پاکسازی(?:\s+(\d+))?$"))
         async def clear_history_cmd(event):
             try:
@@ -1443,11 +1591,24 @@ class UserbotInstance:
                     except Exception:
                         pass
 
+                premium_map = _get_premium_emoji_map(uid) if self.db.is_on(uid, "premium_emoji") else {}
+
                 if font_key == "tg_bold":
                     # Bold: markdown bold works for both Persian and English in messages
+                    final_text = f"**{st}**"
+                    premium_entities = _build_premium_entities(final_text, premium_map)
                     try:
                         _mark_skip_edit(event.id)
-                        await event.edit(f"**{st}**", parse_mode='md')
+                        if premium_entities:
+                            # can't mix parse_mode markdown with custom emoji entities reliably; send as plain bold via entities
+                            try:
+                                from telethon.tl.types import MessageEntityBold
+                                bold_entity = MessageEntityBold(offset=0, length=len(final_text.encode('utf-16-le')) // 2)
+                                await event.edit(final_text, formatting_entities=[bold_entity] + premium_entities)
+                            except Exception:
+                                await event.edit(final_text, parse_mode='md')
+                        else:
+                            await event.edit(final_text, parse_mode='md')
                     except Exception:
                         # fallback: unicode sans-bold
                         from fonts import FONT_MAPS as _FM, _apply_persian_style as _aps
@@ -1458,16 +1619,24 @@ class UserbotInstance:
                         if styled and styled != st:
                             try:
                                 _mark_skip_edit(event.id)
-                                await event.edit(styled)
+                                pents = _build_premium_entities(styled, premium_map)
+                                if pents:
+                                    await event.edit(styled, formatting_entities=pents)
+                                else:
+                                    await event.edit(styled)
                             except Exception:
                                 pass
                     return
 
                 styled = apply_font(st, font_key)
-                if styled == st:
+                premium_entities = _build_premium_entities(styled, premium_map)
+                if styled == st and not premium_entities:
                     return
                 _mark_skip_edit(event.id)
-                await event.edit(styled)
+                if premium_entities:
+                    await event.edit(styled, formatting_entities=premium_entities)
+                else:
+                    await event.edit(styled)
             except Exception as e:
                 log.debug("msg_font_handler error: %s", e)
 
