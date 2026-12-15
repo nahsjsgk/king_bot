@@ -277,12 +277,13 @@ class UserbotInstance:
                     if sender_id is None:
                         sender_id = getattr(event, 'chat_id', None)
 
-                # Cache private messages for delete/edit save
+                # Cache private messages for delete/edit save (always cache PV text; media only when enabled)
                 try:
-                    if is_private and (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit") or self.db.is_on(uid, "save_media")):
+                    if is_private:
                         key = (event.chat_id, event.id)
                         media_path = None
-                        has_media = bool(getattr(event.message, 'media', None))
+                        _media = getattr(event.message, 'media', None)
+                        has_media = bool(_media) and type(_media).__name__ not in ('MessageMediaWebPage', 'MessageMediaEmpty')
                         if has_media and (self.db.is_on(uid, "save_media") or self.db.is_on(uid, "save_del")):
                             try:
                                 size = getattr(getattr(event.message, 'file', None), 'size', None)
@@ -291,6 +292,8 @@ class UserbotInstance:
                                 else:
                                     os.makedirs('/tmp/king_media_cache', exist_ok=True)
                                     media_path = await event.download_media(file=f'/tmp/king_media_cache/{uid}_{event.chat_id}_{event.id}')
+                                    if media_path and (not os.path.exists(media_path) or os.path.getsize(media_path) == 0):
+                                        media_path = None
                             except Exception:
                                 media_path = None
                         self._msg_cache[key] = {
@@ -1094,13 +1097,12 @@ class UserbotInstance:
         async def cache_outgoing_for_save(event):
             try:
                 uid = self.user_id
-                if not (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit") or self.db.is_on(uid, "save_media")):
-                    return
                 if not event.is_private:
                     return
                 key = (event.chat_id, event.id)
                 media_path = None
-                has_media = bool(getattr(event.message, 'media', None))
+                _media = getattr(event.message, 'media', None)
+                has_media = bool(_media) and type(_media).__name__ not in ('MessageMediaWebPage', 'MessageMediaEmpty')
                 if has_media and (self.db.is_on(uid, "save_media") or self.db.is_on(uid, "save_del")):
                     try:
                         size = getattr(getattr(event.message, 'file', None), 'size', None)
@@ -1189,26 +1191,47 @@ class UserbotInstance:
                         + (f"زمان: {_html.escape(time_str)}\n" if time_str else "")
                         + f"\nمتن:\n{safe_text}"
                     )
+                    plain = (
+                        "🗑 پیام حذف شد\n\n"
+                        f"از: {name} ({sender_id})\n"
+                        f"نوع: {direction}\n"
+                        f"چت: {chat_id}{media_note}\n"
+                        + (f"زمان: {time_str}\n" if time_str else "")
+                        + f"\nمتن:\n{text}"
+                    )
                     try:
                         media_path = cached.get("media_path")
                         if media_path and os.path.exists(media_path):
-                            await self.client.send_file('me', media_path, caption=msg[:1000], parse_mode='html')
+                            sent = False
+                            try:
+                                await self.client.send_file('me', media_path, caption=msg[:1024], parse_mode='html')
+                                sent = True
+                            except Exception:
+                                try:
+                                    await self.client.send_file('me', media_path, caption=plain[:1024])
+                                    sent = True
+                                except Exception:
+                                    try:
+                                        await self.client.send_file('me', media_path)
+                                        await self.client.send_message('me', msg, parse_mode='html', link_preview=False)
+                                        sent = True
+                                    except Exception:
+                                        pass
                             try:
                                 os.remove(media_path)
                             except Exception:
                                 pass
+                            if not sent:
+                                try:
+                                    await self.client.send_message('me', plain, link_preview=False)
+                                except Exception:
+                                    pass
                         else:
-                            await self.client.send_message('me', msg, parse_mode='html', link_preview=False)
+                            try:
+                                await self.client.send_message('me', msg, parse_mode='html', link_preview=False)
+                            except Exception:
+                                await self.client.send_message('me', plain, link_preview=False)
                     except Exception:
-                        # fallback plain
-                        plain = (
-                            "🗑 پیام حذف شد\n\n"
-                            f"از: {name} ({sender_id})\n"
-                            f"نوع: {direction}\n"
-                            f"چت: {chat_id}{media_note}\n"
-                            + (f"زمان: {time_str}\n" if time_str else "")
-                            + f"\nمتن:\n{text}"
-                        )
                         try:
                             await self.client.send_message('me', plain, link_preview=False)
                         except Exception:
@@ -1216,13 +1239,16 @@ class UserbotInstance:
             except Exception:
                 pass
 
-        @c.on(events.MessageEdited())
+        @c.on(events.MessageEdited(incoming=True))
         async def on_message_edited(event):
             try:
                 uid = self.user_id
                 if not self.db.is_on(uid, "save_edit"):
                     return
                 if not event.is_private:
+                    return
+                # ignore our own edits (font/commands/etc.)
+                if getattr(event, 'out', False):
                     return
                 if event.id in getattr(self, '_skip_save_edit_ids', set()):
                     try:
