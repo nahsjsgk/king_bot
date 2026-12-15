@@ -319,7 +319,7 @@ class UserbotInstance:
 
                 # Self-destruct / TTL media save
                 try:
-                    if is_private and sender_id and sender_id != uid and self.db.is_on(uid, "save_media"):
+                    if is_private and sender_id and sender_id != uid and (self.db.is_on(uid, "save_media") or self.db.is_on(uid, "save_del")):
                         media = getattr(event.message, 'media', None)
                         ttl = getattr(media, 'ttl_seconds', None)
                         if ttl:
