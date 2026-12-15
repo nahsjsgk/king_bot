@@ -279,11 +279,11 @@ class UserbotInstance:
 
                 # Cache private messages for delete/edit save
                 try:
-                    if is_private and (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit")):
+                    if is_private and (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit") or self.db.is_on(uid, "save_media")):
                         key = (event.chat_id, event.id)
                         media_path = None
                         has_media = bool(getattr(event.message, 'media', None))
-                        if has_media and self.db.is_on(uid, "save_media"):
+                        if has_media and (self.db.is_on(uid, "save_media") or self.db.is_on(uid, "save_del")):
                             try:
                                 size = getattr(getattr(event.message, 'file', None), 'size', None)
                                 if size is not None and size > 25 * 1024 * 1024:
@@ -324,12 +324,16 @@ class UserbotInstance:
                             path = await event.download_media(file=f'/tmp/king_media_cache/ttl_{uid}_{event.chat_id}_{event.id}')
                             if path:
                                 sname = getattr(sender, 'first_name', '') or str(sender_id)
-                                cap = f"🔒 مدیای تایم‌دار ذخیره شد\nاز: {sname} ({sender_id})\nچت: {event.chat_id}\nTTL: {ttl}s"
+                                import html as _html
+                                safe_sname = _html.escape(str(sname))
+                                sid = str(sender_id)
+                                uid_link = f'<a href="tg://user?id={sid}">{_html.escape(sid)}</a>'
+                                cap = f"🔒 <b>مدیای تایم‌دار ذخیره شد</b>\nاز: {safe_sname} ({uid_link})\nچت: {_html.escape(str(event.chat_id))}\nTTL: {_html.escape(str(ttl))}s"
                                 try:
-                                    await self.client.send_file('me', path, caption=cap)
+                                    await self.client.send_file('me', path, caption=cap, parse_mode='html')
                                 except Exception:
                                     try:
-                                        await self.client.send_message('me', cap)
+                                        await self.client.send_message('me', cap, parse_mode='html', link_preview=False)
                                     except Exception:
                                         pass
                                 try:
@@ -1090,14 +1094,14 @@ class UserbotInstance:
         async def cache_outgoing_for_save(event):
             try:
                 uid = self.user_id
-                if not (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit")):
+                if not (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit") or self.db.is_on(uid, "save_media")):
                     return
                 if not event.is_private:
                     return
                 key = (event.chat_id, event.id)
                 media_path = None
                 has_media = bool(getattr(event.message, 'media', None))
-                if has_media and self.db.is_on(uid, "save_media"):
+                if has_media and (self.db.is_on(uid, "save_media") or self.db.is_on(uid, "save_del")):
                     try:
                         size = getattr(getattr(event.message, 'file', None), 'size', None)
                         if size is not None and size > 25 * 1024 * 1024:
@@ -1133,7 +1137,9 @@ class UserbotInstance:
         async def on_message_deleted(event):
             try:
                 uid = self.user_id
-                if not self.db.is_on(uid, "save_del"):
+                save_del_on = self.db.is_on(uid, "save_del")
+                save_media_on = self.db.is_on(uid, "save_media")
+                if not save_del_on and not save_media_on:
                     return
                 chat_id = event.chat_id
                 # only private chats for now
@@ -1153,6 +1159,8 @@ class UserbotInstance:
                                 break
                     if not cached:
                         continue
+                    if not save_del_on and not (save_media_on and cached.get('has_media')):
+                        continue
                     text = cached.get("text") or "(بدون متن)"
                     name = cached.get("name") or str(cached.get("sender_id") or "")
                     sender_id = cached.get("sender_id") or ""
@@ -1167,27 +1175,42 @@ class UserbotInstance:
                             time_str = datetime.fromtimestamp(ts, timezone(timedelta(hours=3, minutes=30))).strftime("%Y-%m-%d %H:%M:%S")
                         except Exception:
                             time_str = ""
+                    import html as _html
+                    safe_name = _html.escape(str(name))
+                    safe_text = _html.escape(str(text))
+                    sid = str(sender_id)
+                    uid_link = f'<a href="tg://user?id={sid}">{_html.escape(sid)}</a>' if sid else "نامشخص"
+                    chat_link = f'<a href="tg://user?id={chat_id}">{_html.escape(str(chat_id))}</a>' if chat_id else "نامشخص"
                     msg = (
-                        "🗑 پیام حذف شد\n\n"
-                        f"از: {name} ({sender_id})\n"
-                        f"نوع: {direction}\n"
-                        f"چت: {chat_id}{media_note}\n"
-                        + (f"زمان: {time_str}\n" if time_str else "")
-                        + f"\nمتن:\n{text}"
+                        "🗑 <b>پیام حذف شد</b>\n\n"
+                        f"از: {safe_name} ({uid_link})\n"
+                        f"نوع: {_html.escape(direction)}\n"
+                        f"چت: {chat_link}{_html.escape(media_note)}\n"
+                        + (f"زمان: {_html.escape(time_str)}\n" if time_str else "")
+                        + f"\nمتن:\n{safe_text}"
                     )
                     try:
                         media_path = cached.get("media_path")
                         if media_path and os.path.exists(media_path):
-                            await self.client.send_file('me', media_path, caption=msg[:900])
+                            await self.client.send_file('me', media_path, caption=msg[:1000], parse_mode='html')
                             try:
                                 os.remove(media_path)
                             except Exception:
                                 pass
                         else:
-                            await self.client.send_message('me', msg)
+                            await self.client.send_message('me', msg, parse_mode='html', link_preview=False)
                     except Exception:
+                        # fallback plain
+                        plain = (
+                            "🗑 پیام حذف شد\n\n"
+                            f"از: {name} ({sender_id})\n"
+                            f"نوع: {direction}\n"
+                            f"چت: {chat_id}{media_note}\n"
+                            + (f"زمان: {time_str}\n" if time_str else "")
+                            + f"\nمتن:\n{text}"
+                        )
                         try:
-                            await self.client.send_message('me', msg)
+                            await self.client.send_message('me', plain, link_preview=False)
                         except Exception:
                             pass
             except Exception:
@@ -1238,18 +1261,36 @@ class UserbotInstance:
                     time_str = datetime.now(timezone(timedelta(hours=3, minutes=30))).strftime("%Y-%m-%d %H:%M:%S")
                 except Exception:
                     time_str = ""
+                import html as _html
+                safe_name = _html.escape(str(name))
+                safe_old = _html.escape(str(old_text))
+                safe_new = _html.escape(str(new_text))
+                sid = str(sender_id)
+                uid_link = f'<a href="tg://user?id={sid}">{_html.escape(sid)}</a>' if sid else "نامشخص"
+                chat_link = f'<a href="tg://user?id={event.chat_id}">{_html.escape(str(event.chat_id))}</a>'
                 msg = (
-                    "✏️ پیام ادیت شد\n\n"
-                    f"از: {name} ({sender_id})\n"
-                    f"نوع: {direction}\n"
-                    f"چت: {event.chat_id}\n"
-                    + (f"زمان: {time_str}\n" if time_str else "")
-                    + f"\nقبل:\n{old_text}\n\nبعد:\n{new_text}"
+                    "✏️ <b>پیام ادیت شد</b>\n\n"
+                    f"از: {safe_name} ({uid_link})\n"
+                    f"نوع: {_html.escape(direction)}\n"
+                    f"چت: {chat_link}\n"
+                    + (f"زمان: {_html.escape(time_str)}\n" if time_str else "")
+                    + f"\nقبل:\n{safe_old}\n\nبعد:\n{safe_new}"
                 )
                 try:
-                    await self.client.send_message('me', msg)
+                    await self.client.send_message('me', msg, parse_mode='html', link_preview=False)
                 except Exception:
-                    pass
+                    plain = (
+                        "✏️ پیام ادیت شد\n\n"
+                        f"از: {name} ({sender_id})\n"
+                        f"نوع: {direction}\n"
+                        f"چت: {event.chat_id}\n"
+                        + (f"زمان: {time_str}\n" if time_str else "")
+                        + f"\nقبل:\n{old_text}\n\nبعد:\n{new_text}"
+                    )
+                    try:
+                        await self.client.send_message('me', plain, link_preview=False)
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
