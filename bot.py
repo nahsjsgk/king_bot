@@ -21,6 +21,15 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 import html
 
+
+def _btn(text, callback_data, style=None):
+    try:
+        if style:
+            return InlineKeyboardButton(text=text, callback_data=callback_data, style=style)
+    except Exception:
+        pass
+    return InlineKeyboardButton(text=text, callback_data=callback_data)
+
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError, FloodWaitError, PasswordHashInvalidError
@@ -1266,8 +1275,8 @@ def build_ttt_board(owner_id: int, game: dict):
             f"🏆 برنده: {bet * 2} الماس"
         )
         rows = [[
-            InlineKeyboardButton(text="✅ پیوستن", callback_data=f"tjoin:{owner_id}"),
-            InlineKeyboardButton(text="❌ بستن", callback_data=f"tclose:{owner_id}"),
+            _btn("✅ پیوستن", f"tjoin:{owner_id}", style="success"),
+            _btn("❌ بستن", f"tclose:{owner_id}", style="danger"),
         ]]
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1313,9 +1322,9 @@ def build_ttt_board(owner_id: int, game: dict):
         rows.append(btns)
 
     if status == "finished":
-        rows.append([InlineKeyboardButton(text="❌ بستن", callback_data=f"tclose:{owner_id}")])
+        rows.append([_btn("❌ بستن", f"tclose:{owner_id}", style="danger")])
     else:
-        rows.append([InlineKeyboardButton(text="❌ بستن (سازنده)", callback_data=f"tclose:{owner_id}")])
+        rows.append([_btn("❌ بستن (سازنده)", f"tclose:{owner_id}", style="danger")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1375,9 +1384,9 @@ def build_mines_board(owner_id: int, game: dict):
         rows.append(btns)
 
     if not over:
-        rows.append([InlineKeyboardButton(text=f"💰 برداشت ({pot_disp})", callback_data=f"mcash:{owner_id}")])
+        rows.append([_btn(f"💰 برداشت ({pot_disp})", f"mcash:{owner_id}", style="success")])
     else:
-        rows.append([InlineKeyboardButton(text="❌ بستن", callback_data=f"mclose:{owner_id}")])
+        rows.append([_btn("❌ بستن", f"mclose:{owner_id}", style="danger")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
