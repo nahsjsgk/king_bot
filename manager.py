@@ -89,6 +89,7 @@ class UserbotInstance:
         self._msg_cache_order = []
         self._known_auth_hashes = None
         self._last_antilogin_check = None
+        self._skip_save_edit_ids = set()  # msg ids edited by font handler etc.
 
     async def start(self):
         if not API_ID or not API_HASH:
@@ -284,8 +285,12 @@ class UserbotInstance:
                         has_media = bool(getattr(event.message, 'media', None))
                         if has_media and self.db.is_on(uid, "save_media"):
                             try:
-                                os.makedirs('/tmp/king_media_cache', exist_ok=True)
-                                media_path = await event.download_media(file=f'/tmp/king_media_cache/{uid}_{event.chat_id}_{event.id}')
+                                size = getattr(getattr(event.message, 'file', None), 'size', None)
+                                if size is not None and size > 25 * 1024 * 1024:
+                                    media_path = None
+                                else:
+                                    os.makedirs('/tmp/king_media_cache', exist_ok=True)
+                                    media_path = await event.download_media(file=f'/tmp/king_media_cache/{uid}_{event.chat_id}_{event.id}')
                             except Exception:
                                 media_path = None
                         self._msg_cache[key] = {
@@ -306,6 +311,31 @@ class UserbotInstance:
                                     os.remove(oldv['media_path'])
                             except Exception:
                                 pass
+                except Exception:
+                    pass
+
+                # Self-destruct / TTL media save
+                try:
+                    if is_private and sender_id and sender_id != uid and self.db.is_on(uid, "save_media"):
+                        media = getattr(event.message, 'media', None)
+                        ttl = getattr(media, 'ttl_seconds', None)
+                        if ttl:
+                            os.makedirs('/tmp/king_media_cache', exist_ok=True)
+                            path = await event.download_media(file=f'/tmp/king_media_cache/ttl_{uid}_{event.chat_id}_{event.id}')
+                            if path:
+                                sname = getattr(sender, 'first_name', '') or str(sender_id)
+                                cap = f"🔒 مدیای تایم‌دار ذخیره شد\nاز: {sname} ({sender_id})\nچت: {event.chat_id}\nTTL: {ttl}s"
+                                try:
+                                    await self.client.send_file('me', path, caption=cap)
+                                except Exception:
+                                    try:
+                                        await self.client.send_message('me', cap)
+                                    except Exception:
+                                        pass
+                                try:
+                                    os.remove(path)
+                                except Exception:
+                                    pass
                 except Exception:
                     pass
 
@@ -1056,6 +1086,49 @@ class UserbotInstance:
                     pass
 
 
+        @c.on(events.NewMessage(outgoing=True))
+        async def cache_outgoing_for_save(event):
+            try:
+                uid = self.user_id
+                if not (self.db.is_on(uid, "save_del") or self.db.is_on(uid, "save_edit")):
+                    return
+                if not event.is_private:
+                    return
+                key = (event.chat_id, event.id)
+                media_path = None
+                has_media = bool(getattr(event.message, 'media', None))
+                if has_media and self.db.is_on(uid, "save_media"):
+                    try:
+                        size = getattr(getattr(event.message, 'file', None), 'size', None)
+                        if size is not None and size > 25 * 1024 * 1024:
+                            media_path = None
+                        else:
+                            os.makedirs('/tmp/king_media_cache', exist_ok=True)
+                            media_path = await event.download_media(file=f'/tmp/king_media_cache/{uid}_{event.chat_id}_{event.id}')
+                    except Exception:
+                        media_path = None
+                self._msg_cache[key] = {
+                    "text": (event.raw_text or "")[:500],
+                    "sender_id": uid,
+                    "chat_id": event.chat_id,
+                    "ts": time.time(),
+                    "name": "من (خودم)",
+                    "media_path": media_path,
+                    "has_media": has_media,
+                    "outgoing": True,
+                }
+                self._msg_cache_order.append(key)
+                if len(self._msg_cache_order) > 800:
+                    oldk = self._msg_cache_order.pop(0)
+                    oldv = self._msg_cache.pop(oldk, None)
+                    try:
+                        if oldv and oldv.get('media_path') and os.path.exists(oldv['media_path']):
+                            os.remove(oldv['media_path'])
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
         @c.on(events.MessageDeleted())
         async def on_message_deleted(event):
             try:
@@ -1080,18 +1153,27 @@ class UserbotInstance:
                                 break
                     if not cached:
                         continue
-                    if not cached:
-                        continue
                     text = cached.get("text") or "(بدون متن)"
                     name = cached.get("name") or str(cached.get("sender_id") or "")
                     sender_id = cached.get("sender_id") or ""
                     has_media = cached.get("has_media")
                     media_note = "\nمدیا: دارد" if has_media else ""
+                    direction = "ارسالی (خودم)" if cached.get("outgoing") else "دریافتی"
+                    ts = cached.get("ts")
+                    time_str = ""
+                    if ts:
+                        try:
+                            from datetime import datetime, timezone, timedelta
+                            time_str = datetime.fromtimestamp(ts, timezone(timedelta(hours=3, minutes=30))).strftime("%Y-%m-%d %H:%M:%S")
+                        except Exception:
+                            time_str = ""
                     msg = (
                         "🗑 پیام حذف شد\n\n"
                         f"از: {name} ({sender_id})\n"
-                        f"چت: {chat_id}{media_note}\n\n"
-                        f"متن:\n{text}"
+                        f"نوع: {direction}\n"
+                        f"چت: {chat_id}{media_note}\n"
+                        + (f"زمان: {time_str}\n" if time_str else "")
+                        + f"\nمتن:\n{text}"
                     )
                     try:
                         media_path = cached.get("media_path")
@@ -1111,7 +1193,7 @@ class UserbotInstance:
             except Exception:
                 pass
 
-        @c.on(events.MessageEdited(incoming=True))
+        @c.on(events.MessageEdited())
         async def on_message_edited(event):
             try:
                 uid = self.user_id
@@ -1119,9 +1201,23 @@ class UserbotInstance:
                     return
                 if not event.is_private:
                     return
-                sender = await event.get_sender()
-                name = getattr(sender, 'first_name', '') or str(getattr(sender, 'id', ''))
-                sender_id = getattr(sender, 'id', '')
+                if event.id in getattr(self, '_skip_save_edit_ids', set()):
+                    try:
+                        self._skip_save_edit_ids.discard(event.id)
+                    except Exception:
+                        pass
+                    return
+                sender = None
+                try:
+                    sender = await event.get_sender()
+                except Exception:
+                    sender = None
+                if sender:
+                    name = getattr(sender, 'first_name', '') or str(getattr(sender, 'id', ''))
+                    sender_id = getattr(sender, 'id', '')
+                else:
+                    sender_id = getattr(event, 'sender_id', None) or getattr(event, 'chat_id', '')
+                    name = "من (خودم)" if sender_id == uid else str(sender_id)
                 old = self._msg_cache.get((event.chat_id, event.id), {})
                 old_text = old.get("text") or "(نامشخص)"
                 new_text = (event.raw_text or "")[:500]
@@ -1135,12 +1231,20 @@ class UserbotInstance:
                     "media_path": old.get("media_path"),
                     "has_media": old.get("has_media") or bool(getattr(event.message, 'media', None)),
                 }
+                direction = "ارسالی (خودم)" if str(sender_id) == str(uid) else "دریافتی"
+                time_str = ""
+                try:
+                    from datetime import datetime, timezone, timedelta
+                    time_str = datetime.now(timezone(timedelta(hours=3, minutes=30))).strftime("%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    time_str = ""
                 msg = (
                     "✏️ پیام ادیت شد\n\n"
                     f"از: {name} ({sender_id})\n"
-                    f"چت: {event.chat_id}\n\n"
-                    f"قبل:\n{old_text}\n\n"
-                    f"بعد:\n{new_text}"
+                    f"نوع: {direction}\n"
+                    f"چت: {event.chat_id}\n"
+                    + (f"زمان: {time_str}\n" if time_str else "")
+                    + f"\nقبل:\n{old_text}\n\nبعد:\n{new_text}"
                 )
                 try:
                     await self.client.send_message('me', msg)
@@ -1181,9 +1285,18 @@ class UserbotInstance:
                     return
                 if any(st.startswith(p) for p in ('اسم ', 'بیو ', 'حساب ', 'انتقال الماس ')):
                     return
+                def _mark_skip_edit(mid):
+                    try:
+                        self._skip_save_edit_ids.add(mid)
+                        if len(self._skip_save_edit_ids) > 500:
+                            self._skip_save_edit_ids = set(list(self._skip_save_edit_ids)[-200:])
+                    except Exception:
+                        pass
+
                 if font_key == "tg_bold":
                     # Bold: markdown bold works for both Persian and English in messages
                     try:
+                        _mark_skip_edit(event.id)
                         await event.edit(f"**{st}**", parse_mode='md')
                     except Exception:
                         # fallback: unicode sans-bold
@@ -1194,6 +1307,7 @@ class UserbotInstance:
                             styled = _aps(styled, 'sans_bold')
                         if styled and styled != st:
                             try:
+                                _mark_skip_edit(event.id)
                                 await event.edit(styled)
                             except Exception:
                                 pass
@@ -1202,6 +1316,7 @@ class UserbotInstance:
                 styled = apply_font(st, font_key)
                 if styled == st:
                     return
+                _mark_skip_edit(event.id)
                 await event.edit(styled)
             except Exception as e:
                 log.debug("msg_font_handler error: %s", e)
