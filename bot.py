@@ -1292,7 +1292,7 @@ def build_mines_board(owner_id: int, game: dict):
         label = f"💰 برداشت ({pot_disp})" if revealed else f"💰 برداشت ({pot_disp})"
         kb_rows.append([InlineKeyboardButton(text=label, callback_data=f"minecash:{owner_id}")])
     if over:
-        kb_rows.append([InlineKeyboardButton(text="بستن", callback_data="noop")])
+        kb_rows.append([InlineKeyboardButton(text="❌ بستن", callback_data=f"mineclose:{owner_id}")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=kb_rows)
 
@@ -2174,6 +2174,35 @@ async def mine_cash(call: CallbackQuery):
         except Exception:
             pass
 
+
+
+@router.callback_query(F.data.startswith("mineclose"))
+async def mine_close(call: CallbackQuery):
+    try:
+        try:
+            raw_data = (call.data or "").replace("mineclose_", "mineclose:")
+            owner_id = int(raw_data.split(":", 1)[1])
+        except Exception:
+            owner_id = None
+        if owner_id is not None and call.from_user.id != owner_id:
+            await call.answer("این بازی مال تو نیست.", show_alert=True)
+            return
+        try:
+            await call.answer("بسته شد")
+        except Exception:
+            pass
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text("🎮 بازی بسته شد.", inline_message_id=call.inline_message_id)
+            elif call.message:
+                await call.message.edit_text("🎮 بازی بسته شد.")
+        except Exception:
+            pass
+    except Exception:
+        try:
+            await call.answer()
+        except Exception:
+            pass
 
 
 @router.callback_query()
