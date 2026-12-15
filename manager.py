@@ -277,23 +277,23 @@ class UserbotInstance:
 
     async def _send_premium_via_bot(self, event, text, entities, reply_to=None):
         ent_payload = []
-        for e in (entities or []):
+        for eent in (entities or []):
             try:
-                tname = type(e).__name__
+                tname = type(eent).__name__
                 if tname == 'MessageEntityCustomEmoji':
-                    ent_payload.append({"type": "custom_emoji", "offset": int(e.offset), "length": int(e.length), "document_id": str(e.document_id)})
+                    ent_payload.append({"type": "custom_emoji", "offset": int(eent.offset), "length": int(eent.length), "document_id": str(eent.document_id)})
                 elif tname == 'MessageEntityBold':
-                    ent_payload.append({"type": "bold", "offset": int(e.offset), "length": int(e.length)})
+                    ent_payload.append({"type": "bold", "offset": int(eent.offset), "length": int(eent.length)})
                 elif tname == 'MessageEntityItalic':
-                    ent_payload.append({"type": "italic", "offset": int(e.offset), "length": int(e.length)})
+                    ent_payload.append({"type": "italic", "offset": int(eent.offset), "length": int(eent.length)})
                 elif tname == 'MessageEntityCode':
-                    ent_payload.append({"type": "code", "offset": int(e.offset), "length": int(e.length)})
+                    ent_payload.append({"type": "code", "offset": int(eent.offset), "length": int(eent.length)})
                 else:
-                    d = {"type": str(getattr(e, 'type', tname)).lower().replace('messageentity',''), "offset": int(e.offset), "length": int(e.length)}
-                    if hasattr(e, 'document_id'):
-                        d["document_id"] = str(e.document_id)
-                    if hasattr(e, 'url') and getattr(e, 'url'):
-                        d["url"] = e.url
+                    d = {"type": str(getattr(eent, 'type', tname)).lower().replace('messageentity',''), "offset": int(eent.offset), "length": int(eent.length)}
+                    if hasattr(eent, 'document_id'):
+                        d["document_id"] = str(eent.document_id)
+                    if hasattr(eent, 'url') and getattr(eent, 'url'):
+                        d["url"] = eent.url
                     ent_payload.append(d)
             except Exception:
                 pass
@@ -302,7 +302,36 @@ class UserbotInstance:
             self.db.set_setting(self.user_id, "premium_inline_payload", json.dumps(payload, ensure_ascii=False))
         except Exception:
             pass
-        # delete original message
+
+        # Try inline bot method first (message appears via bot)
+        try:
+            bot_entity = await self._get_bot_entity_cached()
+            nonce = str(int(time.time() * 1000))
+            results = await self.client.inline_query(bot_entity, f"premoji:{self.user_id}:{nonce}")
+            if results:
+                # delete original then send via bot
+                try:
+                    self._skip_save_delete_ids.add(event.id)
+                except Exception:
+                    pass
+                try:
+                    await event.delete()
+                except Exception:
+                    pass
+                try:
+                    await results[0].click(event.chat_id, reply_to=reply_to, hide_via=False)
+                    return
+                except TypeError:
+                    try:
+                        await results[0].click(event.chat_id, reply_to=reply_to)
+                        return
+                    except TypeError:
+                        await results[0].click(event.chat_id)
+                        return
+        except Exception as e:
+            log.warning("premium emoji inline failed: %s", e)
+
+        # Fallback: delete and resend directly
         try:
             self._skip_save_delete_ids.add(event.id)
         except Exception:
@@ -311,17 +340,14 @@ class UserbotInstance:
             await event.delete()
         except Exception:
             pass
-        # send via inline bot (message will appear via bot)
-        bot_entity = await self._get_bot_entity_cached()
-        nonce = str(int(time.time() * 1000))
-        results = await self.client.inline_query(bot_entity, f"premoji:{self.user_id}:{nonce}")
-        if not results:
-            raise RuntimeError("inline premoji result not found")
-        # do not hide_via (user wants it via bot)
+        sent = await self.client.send_message(event.chat_id, text, formatting_entities=entities, reply_to=reply_to)
         try:
-            await results[0].click(event.chat_id, reply_to=reply_to)
-        except TypeError:
-            await results[0].click(event.chat_id)
+            if sent and getattr(sent, 'id', None):
+                self._skip_outgoing_transform_ids.add(sent.id)
+                if len(self._skip_outgoing_transform_ids) > 500:
+                    self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
+        except Exception:
+            pass
 
     def _register_handlers(self):
         c = self.client
