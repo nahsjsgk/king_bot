@@ -1279,13 +1279,13 @@ def build_mines_board(owner_id: int, game: dict):
                 elif idx in revealed:
                     label = "💎"
                 else:
-                    label = "⬛"
+                    label = "⠀"
                 row_btns.append(InlineKeyboardButton(text=label, callback_data="noop"))
             else:
                 if idx in revealed:
                     row_btns.append(InlineKeyboardButton(text="💎", callback_data="noop"))
                 else:
-                    row_btns.append(InlineKeyboardButton(text="⬛", callback_data=f"minepick:{owner_id}:{idx}"))
+                    row_btns.append(InlineKeyboardButton(text="⠀", callback_data=f"minepick:{owner_id}:{idx}"))
         kb_rows.append(row_btns)
 
     if not over:
