@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import time
+import json
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, List, Tuple, Set
 
@@ -1232,7 +1233,7 @@ def find_menu_for_toggle(setting: str) -> Optional[str]:
 
 # ---------- PANEL (inline + callbacks) ----------
 import os as _os
-from aiogram.types import InlineQuery, InlineQueryResultArticle, InputTextMessageContent, InlineQueryResultPhoto, InlineQueryResultCachedPhoto
+from aiogram.types import InlineQuery, InlineQueryResultArticle, InputTextMessageContent, InlineQueryResultPhoto, InlineQueryResultCachedPhoto, MessageEntity
 
 
 # cache uploaded panel photo file_id
@@ -1241,6 +1242,53 @@ _panel_photo_cache = {"file_id": None}
 
 @router.inline_query()
 async def inline_panel(query: InlineQuery):
+    q = (query.query or "").strip()
+    if q.startswith("premoji:"):
+        try:
+            parts = q.split(":", 2)
+            owner_id = int(parts[1]) if len(parts) > 1 else query.from_user.id
+            payload_raw = db.get_setting(owner_id, "premium_inline_payload", "")
+            if not payload_raw:
+                await query.answer([], cache_time=1, is_personal=True)
+                return
+            payload = json.loads(payload_raw)
+            text = payload.get("text", "")
+            ent_list = []
+            for e in payload.get("entities", []):
+                try:
+                    et = e.get("type", "custom_emoji")
+                    if et == "custom_emoji":
+                        ent_list.append(MessageEntity(type="custom_emoji", offset=int(e["offset"]), length=int(e["length"]), custom_emoji_id=str(e["document_id"])))
+                    elif et in ("bold","italic","underline","strikethrough","spoiler","code","pre"):
+                        ent_list.append(MessageEntity(type=et, offset=int(e["offset"]), length=int(e["length"])))
+                    else:
+                        # best effort
+                        if "document_id" in e:
+                            ent_list.append(MessageEntity(type="custom_emoji", offset=int(e["offset"]), length=int(e["length"]), custom_emoji_id=str(e["document_id"])))
+                        else:
+                            ent_list.append(MessageEntity(type=et, offset=int(e["offset"]), length=int(e["length"])))
+                except Exception:
+                    pass
+            results = [
+                InlineQueryResultArticle(
+                    id=f"premoji_{owner_id}_{int(time.time())}",
+                    title="Premium Emoji",
+                    description=text[:60],
+                    input_message_content=InputTextMessageContent(
+                        message_text=text,
+                        entities=ent_list or None,
+                    ),
+                )
+            ]
+            await query.answer(results, cache_time=1, is_personal=True)
+            return
+        except Exception:
+            try:
+                await query.answer([], cache_time=1, is_personal=True)
+            except Exception:
+                pass
+            return
+
     owner_id = query.from_user.id
     msg_key = f"inline:{owner_id}"
     expanded_state.setdefault(msg_key, set())

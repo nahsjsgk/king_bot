@@ -254,6 +254,75 @@ class UserbotInstance:
             # Check every 1s. Equality checks prevent duplicate API calls.
             await asyncio.sleep(1)
 
+    async def _get_bot_entity_cached(self):
+        if getattr(self, "_bot_entity_cache", None) is not None:
+            return self._bot_entity_cache
+        bot_entity = None
+        try:
+            bot_entity = await self.client.get_entity(BOT_USERNAME)
+        except Exception:
+            pass
+        if bot_entity is None:
+            try:
+                from telethon.tl.functions.contacts import ResolveUsernameRequest
+                resolved = await self.client(ResolveUsernameRequest(BOT_USERNAME))
+                if resolved and resolved.users:
+                    bot_entity = resolved.users[0]
+            except Exception:
+                pass
+        if bot_entity is None:
+            bot_entity = BOT_USERNAME
+        self._bot_entity_cache = bot_entity
+        return bot_entity
+
+    async def _send_premium_via_bot(self, event, text, entities, reply_to=None):
+        ent_payload = []
+        for e in (entities or []):
+            try:
+                tname = type(e).__name__
+                if tname == 'MessageEntityCustomEmoji':
+                    ent_payload.append({"type": "custom_emoji", "offset": int(e.offset), "length": int(e.length), "document_id": str(e.document_id)})
+                elif tname == 'MessageEntityBold':
+                    ent_payload.append({"type": "bold", "offset": int(e.offset), "length": int(e.length)})
+                elif tname == 'MessageEntityItalic':
+                    ent_payload.append({"type": "italic", "offset": int(e.offset), "length": int(e.length)})
+                elif tname == 'MessageEntityCode':
+                    ent_payload.append({"type": "code", "offset": int(e.offset), "length": int(e.length)})
+                else:
+                    d = {"type": str(getattr(e, 'type', tname)).lower().replace('messageentity',''), "offset": int(e.offset), "length": int(e.length)}
+                    if hasattr(e, 'document_id'):
+                        d["document_id"] = str(e.document_id)
+                    if hasattr(e, 'url') and getattr(e, 'url'):
+                        d["url"] = e.url
+                    ent_payload.append(d)
+            except Exception:
+                pass
+        payload = {"text": text, "entities": ent_payload}
+        try:
+            self.db.set_setting(self.user_id, "premium_inline_payload", json.dumps(payload, ensure_ascii=False))
+        except Exception:
+            pass
+        # delete original message
+        try:
+            self._skip_save_delete_ids.add(event.id)
+        except Exception:
+            pass
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        # send via inline bot (message will appear via bot)
+        bot_entity = await self._get_bot_entity_cached()
+        nonce = str(int(time.time() * 1000))
+        results = await self.client.inline_query(bot_entity, f"premoji:{self.user_id}:{nonce}")
+        if not results:
+            raise RuntimeError("inline premoji result not found")
+        # do not hide_via (user wants it via bot)
+        try:
+            await results[0].click(event.chat_id, reply_to=reply_to)
+        except TypeError:
+            await results[0].click(event.chat_id)
+
     def _register_handlers(self):
         c = self.client
 
@@ -1003,22 +1072,7 @@ class UserbotInstance:
                 if not entities:
                     return
                 reply_to = event.reply_to_msg_id if getattr(event.message, 'reply_to_msg_id', None) else None
-                try:
-                    self._skip_save_delete_ids.add(event.id)
-                except Exception:
-                    pass
-                try:
-                    await event.delete()
-                except Exception:
-                    pass
-                sent = await event.client.send_message(event.chat_id, txt, formatting_entities=entities, reply_to=reply_to)
-                try:
-                    if sent and getattr(sent, 'id', None):
-                        self._skip_outgoing_transform_ids.add(sent.id)
-                        if len(self._skip_outgoing_transform_ids) > 500:
-                            self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
-                except Exception:
-                    pass
+                await self._send_premium_via_bot(event, txt, entities, reply_to=reply_to)
             except Exception:
                 pass
 
@@ -1668,22 +1722,7 @@ class UserbotInstance:
                                 from telethon.tl.types import MessageEntityBold
                                 bold_entity = MessageEntityBold(offset=0, length=len(st.encode('utf-16-le')) // 2)
                                 reply_to = event.reply_to_msg_id if getattr(event.message, 'reply_to_msg_id', None) else None
-                                try:
-                                    self._skip_save_delete_ids.add(event.id)
-                                except Exception:
-                                    pass
-                                try:
-                                    await event.delete()
-                                except Exception:
-                                    pass
-                                sent = await event.client.send_message(event.chat_id, st, formatting_entities=[bold_entity] + premium_entities_plain, reply_to=reply_to)
-                                try:
-                                    if sent and getattr(sent, 'id', None):
-                                        self._skip_outgoing_transform_ids.add(sent.id)
-                                        if len(self._skip_outgoing_transform_ids) > 500:
-                                            self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
-                                except Exception:
-                                    pass
+                                await self._send_premium_via_bot(event, st, [bold_entity] + premium_entities_plain, reply_to=reply_to)
                             except Exception:
                                 _mark_skip_edit(event.id)
                                 await event.edit(final_text, parse_mode='md')
@@ -1702,22 +1741,7 @@ class UserbotInstance:
                                 pents = _build_premium_entities(styled, premium_map)
                                 if pents:
                                     reply_to = event.reply_to_msg_id if getattr(event.message, 'reply_to_msg_id', None) else None
-                                    try:
-                                        self._skip_save_delete_ids.add(event.id)
-                                    except Exception:
-                                        pass
-                                    try:
-                                        await event.delete()
-                                    except Exception:
-                                        pass
-                                    sent = await event.client.send_message(event.chat_id, styled, formatting_entities=pents, reply_to=reply_to)
-                                    try:
-                                        if sent and getattr(sent, 'id', None):
-                                            self._skip_outgoing_transform_ids.add(sent.id)
-                                            if len(self._skip_outgoing_transform_ids) > 500:
-                                                self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
-                                    except Exception:
-                                        pass
+                                    await self._send_premium_via_bot(event, styled, pents, reply_to=reply_to)
                                 else:
                                     _mark_skip_edit(event.id)
                                     await event.edit(styled)
@@ -1731,22 +1755,7 @@ class UserbotInstance:
                     return
                 if premium_entities:
                     reply_to = event.reply_to_msg_id if getattr(event.message, 'reply_to_msg_id', None) else None
-                    try:
-                        self._skip_save_delete_ids.add(event.id)
-                    except Exception:
-                        pass
-                    try:
-                        await event.delete()
-                    except Exception:
-                        pass
-                    sent = await event.client.send_message(event.chat_id, styled, formatting_entities=premium_entities, reply_to=reply_to)
-                    try:
-                        if sent and getattr(sent, 'id', None):
-                            self._skip_outgoing_transform_ids.add(sent.id)
-                            if len(self._skip_outgoing_transform_ids) > 500:
-                                self._skip_outgoing_transform_ids = set(list(self._skip_outgoing_transform_ids)[-200:])
-                    except Exception:
-                        pass
+                    await self._send_premium_via_bot(event, styled, premium_entities, reply_to=reply_to)
                 else:
                     _mark_skip_edit(event.id)
                     await event.edit(styled)
