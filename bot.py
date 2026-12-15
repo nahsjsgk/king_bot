@@ -1232,6 +1232,94 @@ def find_menu_for_toggle(setting: str) -> Optional[str]:
 
 
 # ---------- MINES GAME ----------
+def _ttt_check_winner(board):
+    wins = [
+        (0,1,2),(3,4,5),(6,7,8),
+        (0,3,6),(1,4,7),(2,5,8),
+        (0,4,8),(2,4,6),
+    ]
+    for a,b,c in wins:
+        if board[a] and board[a] == board[b] == board[c]:
+            return board[a]
+    if all(board):
+        return "draw"
+    return None
+
+
+def build_ttt_board(owner_id: int, game: dict):
+    board = list(game.get("board", [""] * 9))
+    status = game.get("status", "waiting")
+    bet = int(game.get("bet", 0))
+    p_x = game.get("player_x")
+    p_o = game.get("player_o")
+    turn = game.get("turn", "X")
+    winner = game.get("winner")
+
+    mark = {"X": "❌", "O": "🔵", "": "⠀"}
+
+    if status == "waiting":
+        text = (
+            "🎮 بازی دوز (دو نفره)\n\n"
+            f"💰 مبلغ شرط: {bet} الماس\n"
+            f"👤 سازنده: {p_x}\n\n"
+            "نفر دوم دکمه «پیوستن» رو بزنه تا بازی شروع بشه.\n"
+            f"🏆 برنده: {bet * 2} الماس"
+        )
+        rows = [[
+            InlineKeyboardButton(text="✅ پیوستن", callback_data=f"tjoin:{owner_id}"),
+            InlineKeyboardButton(text="❌ بستن", callback_data=f"tclose:{owner_id}"),
+        ]]
+        return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+    # active or finished
+    turn_name = "❌" if turn == "X" else "🔵"
+    if status == "finished":
+        if winner == "draw":
+            result_line = "🤝 مساوی شد! شرط‌ها برگشت."
+        elif winner == "X":
+            result_line = f"🏆 برنده: ❌ ({p_x})\n💰 جایزه: {bet * 2} الماس"
+        elif winner == "O":
+            result_line = f"🏆 برنده: 🔵 ({p_o})\n💰 جایزه: {bet * 2} الماس"
+        else:
+            result_line = "بازی تمام شد."
+        text = (
+            "🎮 دوز (تمام شد)\n\n"
+            f"❌ X: {p_x}\n"
+            f"🔵 O: {p_o}\n"
+            f"💰 شرط: {bet} الماس\n\n"
+            f"{result_line}"
+        )
+    else:
+        text = (
+            "🎮 بازی دوز\n\n"
+            f"❌ X: {p_x}\n"
+            f"🔵 O: {p_o}\n"
+            f"💰 شرط: {bet} | جایزه: {bet * 2}\n\n"
+            f"نوبت: {turn_name}"
+        )
+
+    rows = []
+    for r in range(3):
+        btns = []
+        for c in range(3):
+            i = r * 3 + c
+            val = board[i]
+            label = mark.get(val, "⠀")
+            if status == "finished" or val != "":
+                cb = "noop"
+            else:
+                cb = f"tmove:{owner_id}:{i}"
+            btns.append(InlineKeyboardButton(text=label, callback_data=cb))
+        rows.append(btns)
+
+    if status == "finished":
+        rows.append([InlineKeyboardButton(text="❌ بستن", callback_data=f"tclose:{owner_id}")])
+    else:
+        rows.append([InlineKeyboardButton(text="❌ بستن (سازنده)", callback_data=f"tclose:{owner_id}")])
+
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def build_mines_board(owner_id: int, game: dict):
     bet = int(game.get("bet", 0))
     pot = float(game.get("pot", bet))
@@ -1292,6 +1380,239 @@ def build_mines_board(owner_id: int, game: dict):
         rows.append([InlineKeyboardButton(text="❌ بستن", callback_data=f"mclose:{owner_id}")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data.startswith("tjoin:"))
+async def ttt_join(call: CallbackQuery):
+    try:
+        owner_id = int((call.data or "").split(":", 1)[1])
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    uid = call.from_user.id
+    raw = db.get_setting(owner_id, "ttt_game", "")
+    if not raw:
+        await call.answer("بازی پیدا نشد.", show_alert=True)
+        return
+    try:
+        game = json.loads(raw)
+    except Exception:
+        await call.answer("خطا در بازی.", show_alert=True)
+        return
+    if game.get("status") != "waiting":
+        await call.answer("این بازی در انتظار پیوستن نیست.", show_alert=True)
+        return
+    if uid == int(game.get("owner_id", 0)):
+        await call.answer("خودت سازنده‌ای! باید یکی دیگه بپیونده.", show_alert=True)
+        return
+
+    bet = int(game.get("bet", 0))
+    # deduct bet from joiner (non-admin)
+    if uid not in ADMIN_IDS:
+        bal = db.get_diamonds(uid, 100)
+        if bal < bet:
+            await call.answer(f"موجودی کافی نداری. موجودی: {bal}", show_alert=True)
+            return
+        db.add_diamonds(uid, -bet, default_diamonds=100)
+
+    game["player_o"] = uid
+    game["status"] = "active"
+    game["turn"] = "X"
+    db.set_setting(owner_id, "ttt_game", json.dumps(game, ensure_ascii=False))
+
+    text, markup = build_ttt_board(owner_id, game)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        elif call.message:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer("✅ وارد بازی شدی! بازی شروع شد.", show_alert=False)
+
+
+@router.callback_query(F.data.startswith("tmove:"))
+async def ttt_move(call: CallbackQuery):
+    try:
+        parts = (call.data or "").split(":")
+        owner_id = int(parts[1])
+        idx = int(parts[2])
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    uid = call.from_user.id
+    raw = db.get_setting(owner_id, "ttt_game", "")
+    if not raw:
+        await call.answer("بازی پیدا نشد.", show_alert=True)
+        return
+    try:
+        game = json.loads(raw)
+    except Exception:
+        await call.answer("خطا در بازی.", show_alert=True)
+        return
+    if game.get("status") != "active":
+        await call.answer("این بازی فعاله نیست.", show_alert=True)
+        return
+
+    board = list(game.get("board", [""] * 9))
+    turn = game.get("turn", "X")
+    px = int(game.get("player_x"))
+    po = game.get("player_o")
+    po = int(po) if po is not None else None
+
+    if turn == "X":
+        if uid != px:
+            await call.answer("نوبت تو نیست.", show_alert=True)
+            return
+        mark_sym = "X"
+    else:
+        if uid != po:
+            await call.answer("نوبت تو نیست.", show_alert=True)
+            return
+        mark_sym = "O"
+
+    if idx < 0 or idx > 8 or board[idx] != "":
+        await call.answer("این خونه پره.", show_alert=True)
+        return
+
+    board[idx] = mark_sym
+    game["board"] = board
+    winner = _ttt_check_winner(board)
+
+    if winner == "draw":
+        game["status"] = "finished"
+        game["winner"] = "draw"
+        db.set_setting(owner_id, "ttt_game", json.dumps(game, ensure_ascii=False))
+        # refund both
+        bet = int(game.get("bet", 0))
+        try:
+            if px not in ADMIN_IDS:
+                db.add_diamonds(px, bet, default_diamonds=100)
+        except Exception:
+            pass
+        try:
+            if po is not None and int(po) not in ADMIN_IDS:
+                db.add_diamonds(int(po), bet, default_diamonds=100)
+        except Exception:
+            pass
+        text, markup = build_ttt_board(owner_id, game)
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+            elif call.message:
+                await call.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
+        await call.answer("🤝 مساوی! شرط‌ها برگشت.", show_alert=True)
+        return
+
+    if winner in ("X", "O"):
+        game["status"] = "finished"
+        game["winner"] = winner
+        db.set_setting(owner_id, "ttt_game", json.dumps(game, ensure_ascii=False))
+        bet = int(game.get("bet", 0))
+        win_id = px if winner == "X" else po
+        try:
+            if win_id is not None:
+                db.add_diamonds(int(win_id), bet * 2, default_diamonds=100)
+        except Exception:
+            pass
+        text, markup = build_ttt_board(owner_id, game)
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+            elif call.message:
+                await call.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
+        await call.answer(f"🏆 برنده شدی! {bet*2} الماس", show_alert=True)
+        return
+
+    # continue
+    game["turn"] = "O" if turn == "X" else "X"
+    db.set_setting(owner_id, "ttt_game", json.dumps(game, ensure_ascii=False))
+    text, markup = build_ttt_board(owner_id, game)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        elif call.message:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("tclose:"))
+async def ttt_close(call: CallbackQuery):
+    try:
+        owner_id = int((call.data or "").split(":", 1)[1])
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    uid = call.from_user.id
+    raw = db.get_setting(owner_id, "ttt_game", "")
+    if not raw:
+        # still allow creator to close message
+        if uid == owner_id:
+            try:
+                if call.inline_message_id:
+                    await call.bot.edit_message_text("🎮 بازی دوز بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+                elif call.message:
+                    await call.message.edit_text("🎮 بازی دوز بسته شد.", reply_markup=None)
+            except Exception:
+                pass
+            await call.answer("بسته شد")
+        else:
+            await call.answer("بازی پیدا نشد.", show_alert=True)
+        return
+    try:
+        game = json.loads(raw)
+    except Exception:
+        game = {}
+
+    # only creator can close
+    if uid != int(game.get("owner_id", owner_id)):
+        await call.answer("فقط سازنده می‌تونه ببنده.", show_alert=True)
+        return
+
+    status = game.get("status")
+    bet = int(game.get("bet", 0))
+
+    # refund if waiting or active (cancel)
+    if status == "waiting":
+        try:
+            if int(game.get("player_x", owner_id)) not in ADMIN_IDS:
+                db.add_diamonds(int(game.get("player_x", owner_id)), bet, default_diamonds=100)
+        except Exception:
+            pass
+    elif status == "active":
+        # refund both on cancel
+        px = int(game.get("player_x", owner_id))
+        po = game.get("player_o")
+        try:
+            if px not in ADMIN_IDS:
+                db.add_diamonds(px, bet, default_diamonds=100)
+        except Exception:
+            pass
+        if po is not None:
+            try:
+                if int(po) not in ADMIN_IDS:
+                    db.add_diamonds(int(po), bet, default_diamonds=100)
+            except Exception:
+                pass
+
+    game["status"] = "finished"
+    game["winner"] = "cancelled"
+    db.set_setting(owner_id, "ttt_game", json.dumps(game, ensure_ascii=False))
+
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text("🎮 بازی دوز بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+        elif call.message:
+            await call.message.edit_text("🎮 بازی دوز بسته شد.", reply_markup=None)
+    except Exception:
+        pass
+    await call.answer("بسته شد")
 
 
 @router.callback_query(F.data.startswith("mine:"))
@@ -1657,6 +1978,32 @@ async def inline_panel(query: InlineQuery):
                     ),
                 )
             ]
+            await query.answer(results, cache_time=1, is_personal=True)
+            return
+        except Exception:
+            try:
+                await query.answer([], cache_time=1, is_personal=True)
+            except Exception:
+                pass
+            return
+
+    if q.startswith("ttt:"):
+        try:
+            parts = q.split(":", 2)
+            owner_id = int(parts[1]) if len(parts) > 1 else query.from_user.id
+            raw = db.get_setting(owner_id, "ttt_game", "")
+            if not raw:
+                await query.answer([], cache_time=1, is_personal=True)
+                return
+            game = json.loads(raw)
+            text, markup = build_ttt_board(owner_id, game)
+            results = [InlineQueryResultArticle(
+                id=f"ttt_{owner_id}_{int(time.time())}",
+                title="دوز دو نفره",
+                description=f"شرط: {game.get('bet',0)}",
+                input_message_content=InputTextMessageContent(message_text=text),
+                reply_markup=markup,
+            )]
             await query.answer(results, cache_time=1, is_personal=True)
             return
         except Exception:

@@ -1389,6 +1389,70 @@ class UserbotInstance:
             except Exception:
                 pass
 
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.دوز\s+([0-9۰-۹٠-٩]+)$"))
+        async def ttt_game_cmd(event):
+            try:
+                m = re.match(r"^\.دوز\s+([0-9۰-۹٠-٩]+)$", (event.raw_text or "").strip())
+                if not m:
+                    return
+                amount = _parse_int(m.group(1))
+                if not amount or amount <= 0:
+                    await event.edit("❌ مبلغ نامعتبره.")
+                    return
+                uid = self.user_id
+                # check balance
+                if uid not in ADMIN_IDS:
+                    bal = self.db.get_diamonds(uid, 100)
+                    if bal < amount:
+                        await event.edit(f"❌ موجودی کافی نیست.\n💎 موجودی شما: {bal} الماس")
+                        return
+                    self.db.add_diamonds(uid, -amount, default_diamonds=100)
+
+                import random
+                game = {
+                    "owner_id": uid,
+                    "bet": amount,
+                    "board": [""] * 9,
+                    "turn": "X",
+                    "player_x": uid,
+                    "player_o": None,
+                    "status": "waiting",
+                    "winner": None,
+                    "chat_id": event.chat_id,
+                    "created_at": int(time.time()),
+                }
+                self.db.set_setting(uid, "ttt_game", json.dumps(game, ensure_ascii=False))
+
+                bot_entity = await self._get_bot_entity_cached()
+                results = await self.client.inline_query(bot_entity, f"ttt:{uid}")
+                if not results:
+                    # refund
+                    if uid not in ADMIN_IDS:
+                        self.db.add_diamonds(uid, amount, default_diamonds=100)
+                    self.db.set_setting(uid, "ttt_game", "")
+                    await event.edit("❌ نتیجه اینلاین پیدا نشد. مطمئن شو ربات inline فعاله.")
+                    return
+                try:
+                    await event.delete()
+                except Exception:
+                    pass
+                try:
+                    await results[0].click(event.chat_id)
+                except Exception:
+                    # refund on failure
+                    if uid not in ADMIN_IDS:
+                        self.db.add_diamonds(uid, amount, default_diamonds=100)
+                    self.db.set_setting(uid, "ttt_game", "")
+                    try:
+                        await self.client.send_message(event.chat_id, "❌ خطا در ساخت بازی دوز.")
+                    except Exception:
+                        pass
+            except Exception as e:
+                try:
+                    await event.edit(f"❌ خطا در شروع دوز: {e}")
+                except Exception:
+                    pass
+
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.مین\s+([0-9۰-۹٠-٩]+)$"))
         async def mines_game_cmd(event):
             try:
@@ -1528,7 +1592,8 @@ class UserbotInstance:
                 "موجودیش (ریپلای) — موجودی طرف\n"
                 ".انتقال الماس <تعداد> (ریپلای) — انتقال الماس\n"
                 ".کم <تعداد> (ریپلای) — کم کردن الماس طرف\n"
-                ".مین <مبلغ> — بازی مین"
+                ".مین <مبلغ> — بازی مین\n"
+                ".دوز <مبلغ> — بازی دوز دونفره"
             )
 
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.انتقال\s+الماس\s+(\d+)$"))
