@@ -1275,21 +1275,21 @@ def build_mines_board(owner_id: int, game: dict):
             idx = row * 3 + col
             if over:
                 if idx == mine_index:
-                    label = "💥"
+                    label = "💣"
                 elif idx in revealed:
                     label = "💎"
                 else:
-                    label = "⬜️"
+                    label = "⬛"
                 row_btns.append(InlineKeyboardButton(text=label, callback_data="noop"))
             else:
                 if idx in revealed:
                     row_btns.append(InlineKeyboardButton(text="💎", callback_data="noop"))
                 else:
-                    row_btns.append(InlineKeyboardButton(text="⬛️", callback_data=f"minepick:{owner_id}:{idx}"))
+                    row_btns.append(InlineKeyboardButton(text="⬛", callback_data=f"minepick:{owner_id}:{idx}"))
         kb_rows.append(row_btns)
 
     if not over and revealed:
-        kb_rows.append([InlineKeyboardButton(text=f"💰 برداشت ({pot_disp})", callback_data=f"minecash:{owner_id}")])
+        kb_rows.append([InlineKeyboardButton(text=f"💰 برداشت ({pot_disp})", callback_data=f"minecash:{owner_id}", style="success")])
     if over:
         kb_rows.append([InlineKeyboardButton(text="بستن", callback_data="noop")])
 
