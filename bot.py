@@ -289,10 +289,10 @@ async def cb_noop(call: CallbackQuery):
 async def cb_balance(call: CallbackQuery):
     uid = call.from_user.id
     db.ensure_user(uid, call.from_user.full_name or "", call.from_user.username or "")
-    if is_admin(uid):
-        await call.answer("💎 موجودی شما: الماس نامحدود", show_alert=True)
-        return
     diamonds = db.get_diamonds(uid, 100)
+    if is_admin(uid):
+        await call.answer(f"💎 موجودی شما: {diamonds} الماس (ادمین)", show_alert=True)
+        return
     await call.answer(f"💎 موجودی شما: {diamonds} الماس\n\nهر 1 الماس = 1 دقیقه روشن بودن سلف", show_alert=True)
 
 
@@ -1288,8 +1288,9 @@ def build_mines_board(owner_id: int, game: dict):
                     row_btns.append(InlineKeyboardButton(text="⬛", callback_data=f"minepick:{owner_id}:{idx}"))
         kb_rows.append(row_btns)
 
-    if not over and revealed:
-        kb_rows.append([InlineKeyboardButton(text=f"💰 برداشت ({pot_disp})", callback_data=f"minecash:{owner_id}", style="success")])
+    if not over:
+        label = f"💰 برداشت ({pot_disp})" if revealed else f"💰 برداشت ({pot_disp})"
+        kb_rows.append([InlineKeyboardButton(text=label, callback_data=f"minecash:{owner_id}", style="success")])
     if over:
         kb_rows.append([InlineKeyboardButton(text="بستن", callback_data="noop")])
 
@@ -2088,12 +2089,8 @@ async def mine_pick(call: CallbackQuery):
             game["over"] = True
             game["active"] = False
             game["cashout"] = True
-            # auto cashout
-            if owner_id not in ADMIN_IDS:
-                db.add_diamonds(owner_id, int(pot), default_diamonds=100)
-            else:
-                # admin: no balance change needed but keep logic consistent
-                pass
+            # auto cashout (credit winnings even for admin)
+            db.add_diamonds(owner_id, int(pot), default_diamonds=100)
             text, markup = build_mines_board(owner_id, game)
             db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
             await call.answer(f"💎 همه الماس‌ها رو پیدا کردی! برداشت: {int(pot) if float(pot).is_integer() else pot}", show_alert=True)
@@ -2144,8 +2141,8 @@ async def mine_cash(call: CallbackQuery):
     game["cashout"] = True
     db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
 
-    if owner_id not in ADMIN_IDS:
-        db.add_diamonds(owner_id, pot_int, default_diamonds=100)
+    # credit winnings (including admin)
+    db.add_diamonds(owner_id, pot_int, default_diamonds=100)
 
     text, markup = build_mines_board(owner_id, game)
     await call.answer(f"💰 برداشت شد: {pot_int} الماس", show_alert=True)

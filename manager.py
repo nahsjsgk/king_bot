@@ -1445,10 +1445,10 @@ class UserbotInstance:
         async def my_balance_cmd(event):
             try:
                 uid = self.user_id
-                if uid in ADMIN_IDS:
-                    await event.edit("💎 موجودی شما: نامحدود (ادمین)")
-                    return
                 bal = self.db.get_diamonds(uid, 100)
+                if uid in ADMIN_IDS:
+                    await event.edit(f"💎 موجودی شما: {bal} الماس (ادمین)")
+                    return
                 await event.edit(f"💎 موجودی شما: {bal} الماس")
             except Exception:
                 pass
@@ -1459,10 +1459,10 @@ class UserbotInstance:
                 if not event.is_reply:
                     # show own balance as fallback
                     uid = self.user_id
-                    if uid in ADMIN_IDS:
-                        await event.edit("💎 موجودی شما: نامحدود (ادمین)")
-                        return
                     bal = self.db.get_diamonds(uid, 100)
+                    if uid in ADMIN_IDS:
+                        await event.edit(f"💎 موجودی شما: {bal} الماس (ادمین)")
+                        return
                     await event.edit(f"💎 موجودی شما: {bal} الماس")
                     return
                 reply = await event.get_reply_message()
@@ -1472,10 +1472,10 @@ class UserbotInstance:
                     return
                 target_id = int(getattr(target, 'id', 0))
                 name = getattr(target, 'first_name', '') or str(target_id)
-                if target_id in ADMIN_IDS:
-                    await event.edit(f"💎 موجودی {name}: نامحدود (ادمین)")
-                    return
                 bal = self.db.get_diamonds(target_id, 100)
+                if target_id in ADMIN_IDS:
+                    await event.edit(f"💎 موجودی {name}: {bal} الماس (ادمین)")
+                    return
                 await event.edit(f"💎 موجودی {name}: {bal} الماس")
             except Exception:
                 pass
