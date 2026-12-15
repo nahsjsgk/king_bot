@@ -847,18 +847,32 @@ class UserbotInstance:
             for simple, doc_id in mapping.items():
                 if not simple or not doc_id:
                     continue
-                start = 0
-                while True:
-                    idx = text.find(simple, start)
-                    if idx == -1:
-                        break
-                    try:
-                        utf16_offset = len(text[:idx].encode('utf-16-le')) // 2
-                        utf16_len = len(simple.encode('utf-16-le')) // 2
-                        entities.append(MessageEntityCustomEmoji(offset=utf16_offset, length=utf16_len, document_id=int(doc_id)))
-                    except Exception:
-                        pass
-                    start = idx + len(simple)
+                # try variants (with/without variation selector)
+                variants = [simple]
+                no_vs = simple.replace('\ufe0f', '')
+                if no_vs != simple:
+                    variants.append(no_vs)
+                vs = simple + '\ufe0f' if '\ufe0f' not in simple else simple
+                if vs != simple and vs not in variants:
+                    variants.append(vs)
+                # also try common heart/star cases by searching base char
+                seen_variants = set()
+                for variant in variants:
+                    if not variant or variant in seen_variants:
+                        continue
+                    seen_variants.add(variant)
+                    start = 0
+                    while True:
+                        idx = text.find(variant, start)
+                        if idx == -1:
+                            break
+                        try:
+                            utf16_offset = len(text[:idx].encode('utf-16-le')) // 2
+                            utf16_len = len(variant.encode('utf-16-le')) // 2
+                            entities.append(MessageEntityCustomEmoji(offset=utf16_offset, length=utf16_len, document_id=int(doc_id)))
+                        except Exception:
+                            pass
+                        start = idx + len(variant)
             # remove overlaps (keep first)
             entities.sort(key=lambda e: (e.offset, -(e.length)))
             filtered = []
@@ -873,6 +887,10 @@ class UserbotInstance:
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.تنظیم ایموجی پریمیوم\s+(.+)$"))
         async def set_premium_emoji_cmd(event):
             if event.chat_id != self.user_id:
+                try:
+                    await event.edit("❌ این دستور فقط در سیو مسیج کار می‌کنه.")
+                except Exception:
+                    pass
                 return
             try:
                 raw = event.raw_text or ""
@@ -899,13 +917,19 @@ class UserbotInstance:
                     await event.edit("❌ ایموجی ساده رو هم کنار ایموجی پریمیوم بفرست.\nمثال: .تنظیم ایموجی پریمیوم 🔥⭐")
                     return
                 self.db.list_add(self.user_id, "premium_emoji", simple_text, str(custom.document_id))
-                await event.edit(f"✅ تنظیم شد: {simple_text} → ایموجی پریمیوم ({custom.document_id})")
+                # auto-enable feature
+                self.db.set_setting(self.user_id, "premium_emoji", "on")
+                await event.edit(f"✅ تنظیم شد: {simple_text} → ایموجی پریمیوم\n(حالت ایموجی پریمیوم هم روشن شد)")
             except Exception as e:
                 await event.edit(f"❌ خطا: {e}")
 
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.حذف ایموجی پریمیوم\s+(.+)$"))
         async def del_premium_emoji_cmd(event):
             if event.chat_id != self.user_id:
+                try:
+                    await event.edit("❌ این دستور فقط در سیو مسیج کار می‌کنه.")
+                except Exception:
+                    pass
                 return
             try:
                 arg = (event.pattern_match.group(1) or '').strip()
@@ -920,6 +944,10 @@ class UserbotInstance:
         @c.on(events.NewMessage(outgoing=True, pattern=r"^\.لیست ایموجی پریمیوم$"))
         async def list_premium_emoji_cmd(event):
             if event.chat_id != self.user_id:
+                try:
+                    await event.edit("❌ این دستور فقط در سیو مسیج کار می‌کنه.")
+                except Exception:
+                    pass
                 return
             items = self.db.list_all(self.user_id, "premium_emoji")
             if not items:
@@ -936,8 +964,6 @@ class UserbotInstance:
         async def premium_emoji_apply_handler(event):
             try:
                 uid = self.user_id
-                if not self.db.is_on(uid, "premium_emoji"):
-                    return
                 txt = (event.raw_text or "")
                 st = txt.strip()
                 if not st:
@@ -959,6 +985,9 @@ class UserbotInstance:
                 mapping = _get_premium_emoji_map(uid)
                 if not mapping:
                     return
+                # auto-heal toggle
+                if not self.db.is_on(uid, "premium_emoji"):
+                    self.db.set_setting(uid, "premium_emoji", "on")
                 if not any(k in txt for k in mapping.keys()):
                     return
                 entities = _build_premium_entities(txt, mapping)
@@ -1591,7 +1620,11 @@ class UserbotInstance:
                     except Exception:
                         pass
 
-                premium_map = _get_premium_emoji_map(uid) if self.db.is_on(uid, "premium_emoji") else {}
+                premium_map = _get_premium_emoji_map(uid)
+                if premium_map and not self.db.is_on(uid, "premium_emoji"):
+                    self.db.set_setting(uid, "premium_emoji", "on")
+                if not self.db.is_on(uid, "premium_emoji"):
+                    premium_map = {}
 
                 if font_key == "tg_bold":
                     # Bold: markdown bold works for both Persian and English in messages
