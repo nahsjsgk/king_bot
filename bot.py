@@ -2015,26 +2015,6 @@ async def fallback(message: Message, state: FSMContext):
     return
 
 
-# ---------- main ----------
-def build_bot_and_dp():
-    if not BOT_TOKEN or BOT_TOKEN == "PUT_YOUR_BOT_TOKEN_HERE":
-        raise SystemExit("BOT_TOKEN is not set. Put your token in config.py or BOT_TOKEN env var.")
-    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher(storage=MemoryStorage())
-    dp.include_router(router)
-    return bot, dp
-
-
-async def run_bot(manager_instance=None):
-    global manager
-    if manager_instance is not None:
-        manager = manager_instance
-    bot, dp = build_bot_and_dp()
-    await bot.delete_webhook(drop_pending_updates=True)
-    log.info("KING bot started")
-    await dp.start_polling(bot)
-
-
 @router.callback_query(F.data.startswith("minepick:"))
 async def mine_pick(call: CallbackQuery):
     try:
@@ -2193,6 +2173,7 @@ async def mine_cash(call: CallbackQuery):
             pass
 
 
+
 @router.callback_query()
 async def _debug_unhandled_callback(call: CallbackQuery):
     try:
@@ -2207,6 +2188,27 @@ async def _debug_unhandled_callback(call: CallbackQuery):
             await call.answer()
         except Exception:
             pass
+
+
+
+# ---------- main ----------
+def build_bot_and_dp():
+    if not BOT_TOKEN or BOT_TOKEN == "PUT_YOUR_BOT_TOKEN_HERE":
+        raise SystemExit("BOT_TOKEN is not set. Put your token in config.py or BOT_TOKEN env var.")
+    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(router)
+    return bot, dp
+
+
+async def run_bot(manager_instance=None):
+    global manager
+    if manager_instance is not None:
+        manager = manager_instance
+    bot, dp = build_bot_and_dp()
+    await bot.delete_webhook(drop_pending_updates=True)
+    log.info("KING bot started")
+    await dp.start_polling(bot)
 
 
 async def main():
