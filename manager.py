@@ -1307,6 +1307,18 @@ class UserbotInstance:
                         self._skip_save_edit_ids.discard(event.id)
                     except Exception:
                         pass
+                    # update cache silently so next real edit has correct baseline
+                    try:
+                        old_cached = self._msg_cache.get((event.chat_id, event.id), {})
+                        if old_cached:
+                            old_cached["text"] = (event.raw_text or "")[:500]
+                            old_cached["ts"] = time.time()
+                            self._msg_cache[(event.chat_id, event.id)] = old_cached
+                        else:
+                            # keep baseline if we at least know sender
+                            pass
+                    except Exception:
+                        pass
                     return
                 is_out = bool(getattr(event, 'out', False))
                 old = self._msg_cache.get((event.chat_id, event.id), {})
