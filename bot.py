@@ -1238,12 +1238,12 @@ def build_mines_board(owner_id: int, game: dict):
     revealed = set(int(x) for x in game.get("revealed", []))
     mine_index = int(game.get("mine_index", -1))
     over = bool(game.get("over", False))
-    cashout = bool(game.get("cashout", False))
+    cashed = bool(game.get("cashout", False))
 
     pot_disp = int(pot) if float(pot).is_integer() else round(pot, 2)
 
     if over:
-        if cashout:
+        if cashed:
             text = (
                 "💰 برداشت انجام شد!\n\n"
                 f"مبلغ شرط: {bet} الماس\n"
@@ -1254,9 +1254,7 @@ def build_mines_board(owner_id: int, game: dict):
             text = (
                 "💥💣 مین خوردی!\n\n"
                 f"مبلغ شرط: {bet} الماس\n"
-                "💣 مین فعال شد...\n"
-                "❌ الماس‌هات به فنا رفت!\n\n"
-                "☠️ باختی!"
+                "❌ الماس‌هات به فنا رفت!"
             )
     else:
         text = (
@@ -1268,9 +1266,9 @@ def build_mines_board(owner_id: int, game: dict):
             "💥 مین = باخت"
         )
 
-    kb_rows = []
+    rows = []
     for row in range(3):
-        row_btns = []
+        btns = []
         for col in range(3):
             idx = row * 3 + col
             if over:
@@ -1280,21 +1278,293 @@ def build_mines_board(owner_id: int, game: dict):
                     label = "💎"
                 else:
                     label = "⠀"
-                row_btns.append(InlineKeyboardButton(text=label, callback_data="noop"))
+                btns.append(InlineKeyboardButton(text=label, callback_data="noop"))
             else:
                 if idx in revealed:
-                    row_btns.append(InlineKeyboardButton(text="💎", callback_data="noop"))
+                    btns.append(InlineKeyboardButton(text="💎", callback_data="noop"))
                 else:
-                    row_btns.append(InlineKeyboardButton(text="⠀", callback_data=f"minepick:{owner_id}:{idx}"))
-        kb_rows.append(row_btns)
+                    btns.append(InlineKeyboardButton(text="⠀", callback_data=f"mine:{owner_id}:{idx}"))
+        rows.append(btns)
 
     if not over:
-        label = f"💰 برداشت ({pot_disp})" if revealed else f"💰 برداشت ({pot_disp})"
-        kb_rows.append([InlineKeyboardButton(text=label, callback_data=f"minecash:{owner_id}")])
-    if over:
-        kb_rows.append([InlineKeyboardButton(text="❌ بستن", callback_data=f"mineclose:{owner_id}")])
+        rows.append([InlineKeyboardButton(text=f"💰 برداشت ({pot_disp})", callback_data=f"mcash:{owner_id}")])
+    else:
+        rows.append([InlineKeyboardButton(text="بستن", callback_data="noop")])
 
-    return text, InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data.startswith("mine:"))
+async def mine_pick(call: CallbackQuery):
+    try:
+        parts = (call.data or "").split(":")
+        owner_id = int(parts[1])
+        idx = int(parts[2])
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این بازی مال تو نیست.", show_alert=True)
+        return
+
+    raw = db.get_setting(owner_id, "mines_game", "")
+    if not raw:
+        await call.answer("بازی پیدا نشد.", show_alert=True)
+        return
+    try:
+        game = json.loads(raw)
+    except Exception:
+        await call.answer("خطا در بازی.", show_alert=True)
+        return
+
+    if not game.get("active") or game.get("over"):
+        await call.answer("این بازی تموم شده.", show_alert=True)
+        return
+
+    revealed = [int(x) for x in game.get("revealed", [])]
+    mine_index = int(game.get("mine_index", -1))
+    if idx in revealed:
+        await call.answer("قبلاً انتخاب شده.", show_alert=False)
+        return
+
+    if idx == mine_index:
+        game["over"] = True
+        game["active"] = False
+        game["cashout"] = False
+        game["revealed"] = revealed
+        db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
+        text, markup = build_mines_board(owner_id, game)
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+            elif call.message:
+                await call.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
+        await call.answer("💥 مین خوردی! باختی.", show_alert=True)
+        return
+
+    # safe pick
+    revealed.append(idx)
+    game["revealed"] = revealed
+    pot = round(float(game.get("pot", game.get("bet", 0))) * 1.2, 2)
+    game["pot"] = pot
+    pot_disp = int(pot) if float(pot).is_integer() else pot
+
+    # auto cashout if all safe cells found
+    if len(revealed) >= 8:
+        game["over"] = True
+        game["active"] = False
+        game["cashout"] = True
+        db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
+        try:
+            db.add_diamonds(owner_id, int(pot), default_diamonds=100)
+        except Exception:
+            pass
+        text, markup = build_mines_board(owner_id, game)
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+            elif call.message:
+                await call.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
+        await call.answer(f"💎 همه رو بردی! برداشت: {int(pot)}", show_alert=True)
+        return
+
+    db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
+    text, markup = build_mines_board(owner_id, game)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        elif call.message:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer(f"💎 الماس! پات: {pot_disp}", show_alert=False)
+
+
+@router.callback_query(F.data.startswith("mcash:"))
+async def mine_cash(call: CallbackQuery):
+    try:
+        owner_id = int((call.data or "").split(":", 1)[1])
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این بازی مال تو نیست.", show_alert=True)
+        return
+
+    raw = db.get_setting(owner_id, "mines_game", "")
+    if not raw:
+        await call.answer("بازی پیدا نشد.", show_alert=True)
+        return
+    try:
+        game = json.loads(raw)
+    except Exception:
+        await call.answer("خطا در بازی.", show_alert=True)
+        return
+
+    if not game.get("active") or game.get("over"):
+        await call.answer("این بازی تموم شده.", show_alert=True)
+        return
+
+    pot = float(game.get("pot", game.get("bet", 0)))
+    pot_int = max(0, int(pot))
+    game["over"] = True
+    game["active"] = False
+    game["cashout"] = True
+    game["pot"] = pot_int
+    db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
+    try:
+        db.add_diamonds(owner_id, pot_int, default_diamonds=100)
+    except Exception:
+        pass
+    text, markup = build_mines_board(owner_id, game)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        elif call.message:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer(f"💰 برداشت شد: {pot_int} الماس", show_alert=True)
+
+
+# legacy handlers for old messages
+@router.callback_query(F.data.startswith("minepick"))
+async def mine_pick_legacy(call: CallbackQuery):
+    data = (call.data or "").replace("minepick_", "minepick:").replace("minepick:", "mine:")
+    try:
+        parts = data.split(":")
+        owner_id = int(parts[1])
+        idx = int(parts[2])
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این بازی مال تو نیست.", show_alert=True)
+        return
+    raw = db.get_setting(owner_id, "mines_game", "")
+    if not raw:
+        await call.answer("بازی پیدا نشد.", show_alert=True)
+        return
+    try:
+        game = json.loads(raw)
+    except Exception:
+        await call.answer("خطا در بازی.", show_alert=True)
+        return
+    if not game.get("active") or game.get("over"):
+        await call.answer("این بازی تموم شده.", show_alert=True)
+        return
+    revealed = [int(x) for x in game.get("revealed", [])]
+    mine_index = int(game.get("mine_index", -1))
+    if idx in revealed:
+        await call.answer("قبلاً انتخاب شده.", show_alert=False)
+        return
+    if idx == mine_index:
+        game["over"] = True
+        game["active"] = False
+        game["cashout"] = False
+        game["revealed"] = revealed
+        db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
+        text, markup = build_mines_board(owner_id, game)
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+            elif call.message:
+                await call.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
+        await call.answer("💥 مین خوردی! باختی.", show_alert=True)
+        return
+    revealed.append(idx)
+    game["revealed"] = revealed
+    pot = round(float(game.get("pot", game.get("bet", 0))) * 1.2, 2)
+    game["pot"] = pot
+    pot_disp = int(pot) if float(pot).is_integer() else pot
+    if len(revealed) >= 8:
+        game["over"] = True
+        game["active"] = False
+        game["cashout"] = True
+        db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
+        try:
+            db.add_diamonds(owner_id, int(pot), default_diamonds=100)
+        except Exception:
+            pass
+        text, markup = build_mines_board(owner_id, game)
+        try:
+            if call.inline_message_id:
+                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+            elif call.message:
+                await call.message.edit_text(text, reply_markup=markup)
+        except Exception:
+            pass
+        await call.answer(f"💎 همه رو بردی! برداشت: {int(pot)}", show_alert=True)
+        return
+    db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
+    text, markup = build_mines_board(owner_id, game)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        elif call.message:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer(f"💎 الماس! پات: {pot_disp}", show_alert=False)
+
+
+@router.callback_query(F.data.startswith("minecash"))
+async def mine_cash_legacy(call: CallbackQuery):
+    data = (call.data or "").replace("minecash_", "minecash:")
+    try:
+        owner_id = int(data.split(":", 1)[1])
+    except Exception:
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این بازی مال تو نیست.", show_alert=True)
+        return
+    raw = db.get_setting(owner_id, "mines_game", "")
+    if not raw:
+        await call.answer("بازی پیدا نشد.", show_alert=True)
+        return
+    try:
+        game = json.loads(raw)
+    except Exception:
+        await call.answer("خطا در بازی.", show_alert=True)
+        return
+    if not game.get("active") or game.get("over"):
+        await call.answer("این بازی تموم شده.", show_alert=True)
+        return
+    pot = float(game.get("pot", game.get("bet", 0)))
+    pot_int = max(0, int(pot))
+    game["over"] = True
+    game["active"] = False
+    game["cashout"] = True
+    game["pot"] = pot_int
+    db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
+    try:
+        db.add_diamonds(owner_id, pot_int, default_diamonds=100)
+    except Exception:
+        pass
+    text, markup = build_mines_board(owner_id, game)
+    try:
+        if call.inline_message_id:
+            await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
+        elif call.message:
+            await call.message.edit_text(text, reply_markup=markup)
+    except Exception:
+        pass
+    await call.answer(f"💰 برداشت شد: {pot_int} الماس", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("mineclose"))
+async def mine_close_legacy(call: CallbackQuery):
+    try:
+        await call.answer("بسته شد")
+    except Exception:
+        pass
 
 
 # ---------- PANEL (inline + callbacks) ----------
@@ -2015,203 +2285,12 @@ async def fallback(message: Message, state: FSMContext):
     return
 
 
-@router.callback_query(F.data.startswith("minepick"))
-async def mine_pick(call: CallbackQuery):
-    try:
-        try:
-            raw_data = (call.data or "").replace("minepick_", "minepick:")
-            parts = raw_data.split(":")
-            owner_id = int(parts[1])
-            idx = int(parts[2])
-        except Exception:
-            await call.answer("داده نامعتبر", show_alert=True)
-            return
-        if call.from_user.id != owner_id:
-            await call.answer("این بازی مال تو نیست.", show_alert=True)
-            return
-
-        raw = db.get_setting(owner_id, "mines_game", "")
-        if not raw:
-            await call.answer("بازی پیدا نشد.", show_alert=True)
-            return
-        try:
-            game = json.loads(raw)
-        except Exception:
-            await call.answer("خطا در بازی.", show_alert=True)
-            return
-
-        if not game.get("active") or game.get("over"):
-            await call.answer("این بازی تموم شده.", show_alert=True)
-            return
-
-        revealed = [int(x) for x in game.get("revealed", [])]
-        mine_index = int(game.get("mine_index", -1))
-        if idx in revealed:
-            await call.answer("این خونه رو قبلاً زدی.", show_alert=True)
-            return
-
-        if idx == mine_index:
-            # lose
-            game["over"] = True
-            game["active"] = False
-            game["cashout"] = False
-            game["revealed"] = revealed
-            db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
-            text, markup = build_mines_board(owner_id, game)
-            try:
-                await call.answer("💥 مین خوردی! الماس‌هات به فنا رفت.", show_alert=True)
-            except Exception:
-                pass
-        else:
-            # safe
-            revealed.append(idx)
-            game["revealed"] = revealed
-            pot = float(game.get("pot", game.get("bet", 0)))
-            pot = round(pot * 1.2, 2)
-            game["pot"] = pot
-            # if all safe cells revealed (8)
-            if len(revealed) >= 8:
-                game["over"] = True
-                game["active"] = False
-                game["cashout"] = True
-                # auto cashout (credit winnings even for admin)
-                try:
-                    db.add_diamonds(owner_id, int(pot), default_diamonds=100)
-                except Exception:
-                    pass
-                text, markup = build_mines_board(owner_id, game)
-                db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
-                try:
-                    await call.answer(f"💎 همه الماس‌ها رو پیدا کردی! برداشت: {int(pot) if float(pot).is_integer() else pot}", show_alert=True)
-                except Exception:
-                    pass
-            else:
-                db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
-                text, markup = build_mines_board(owner_id, game)
-                pot_disp = int(pot) if float(pot).is_integer() else pot
-                try:
-                    await call.answer(f"💎 الماس گرفتی! پات: {pot_disp}", show_alert=False)
-                except Exception:
-                    pass
-
-        try:
-            if call.inline_message_id:
-                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
-            elif call.message:
-                await call.message.edit_text(text, reply_markup=markup)
-        except Exception:
-            pass
-    except Exception as e:
-        try:
-            await call.answer(f"خطا: {e}", show_alert=True)
-        except Exception:
-            pass
-
-
-@router.callback_query(F.data.startswith("minecash"))
-async def mine_cash(call: CallbackQuery):
-    try:
-        try:
-            raw_data = (call.data or "").replace("minecash_", "minecash:")
-            owner_id = int(raw_data.split(":", 1)[1])
-        except Exception:
-            await call.answer("داده نامعتبر", show_alert=True)
-            return
-        if call.from_user.id != owner_id:
-            await call.answer("این بازی مال تو نیست.", show_alert=True)
-            return
-
-        raw = db.get_setting(owner_id, "mines_game", "")
-        if not raw:
-            await call.answer("بازی پیدا نشد.", show_alert=True)
-            return
-        try:
-            game = json.loads(raw)
-        except Exception:
-            await call.answer("خطا در بازی.", show_alert=True)
-            return
-
-        if not game.get("active") or game.get("over"):
-            # if already cashed out, still show info
-            if game.get("cashout") and game.get("over"):
-                pot_show = int(float(game.get("pot", game.get("bet", 0))))
-                await call.answer(f"این بازی قبلاً تمام شده. برداشت: {pot_show}", show_alert=True)
-            else:
-                await call.answer("این بازی تموم شده.", show_alert=True)
-            return
-
-        pot = float(game.get("pot", game.get("bet", 0)))
-        pot_int = int(pot)
-        if pot_int < 0:
-            pot_int = 0
-        game["over"] = True
-        game["active"] = False
-        game["cashout"] = True
-        game["pot"] = pot_int
-        db.set_setting(owner_id, "mines_game", json.dumps(game, ensure_ascii=False))
-
-        # credit winnings (including admin)
-        try:
-            db.add_diamonds(owner_id, pot_int, default_diamonds=100)
-        except Exception:
-            pass
-
-        text, markup = build_mines_board(owner_id, game)
-        try:
-            await call.answer(f"💰 برداشت شد: {pot_int} الماس", show_alert=True)
-        except Exception:
-            pass
-        try:
-            if call.inline_message_id:
-                await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
-            elif call.message:
-                await call.message.edit_text(text, reply_markup=markup)
-        except Exception:
-            pass
-    except Exception as e:
-        try:
-            await call.answer(f"خطا: {e}", show_alert=True)
-        except Exception:
-            pass
-
-
-
-@router.callback_query(F.data.startswith("mineclose"))
-async def mine_close(call: CallbackQuery):
-    try:
-        try:
-            raw_data = (call.data or "").replace("mineclose_", "mineclose:")
-            owner_id = int(raw_data.split(":", 1)[1])
-        except Exception:
-            owner_id = None
-        if owner_id is not None and call.from_user.id != owner_id:
-            await call.answer("این بازی مال تو نیست.", show_alert=True)
-            return
-        try:
-            await call.answer("بسته شد")
-        except Exception:
-            pass
-        try:
-            if call.inline_message_id:
-                await call.bot.edit_message_text("🎮 بازی بسته شد.", inline_message_id=call.inline_message_id)
-            elif call.message:
-                await call.message.edit_text("🎮 بازی بسته شد.")
-        except Exception:
-            pass
-    except Exception:
-        try:
-            await call.answer()
-        except Exception:
-            pass
-
-
 @router.callback_query()
 async def _debug_unhandled_callback(call: CallbackQuery):
     try:
         data = call.data or ""
-        # only show debug for mines-related or admin
-        if str(data).startswith("mine") or call.from_user.id in ADMIN_IDS:
-            await call.answer(f"unhandled: {data[:50]}", show_alert=True)
+        if str(data).startswith(("mine", "mcash")) or call.from_user.id in ADMIN_IDS:
+            await call.answer(f"unhandled: {data[:60]}", show_alert=True)
         else:
             await call.answer()
     except Exception:
