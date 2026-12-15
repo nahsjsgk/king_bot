@@ -2193,6 +2193,22 @@ async def mine_cash(call: CallbackQuery):
             pass
 
 
+@router.callback_query()
+async def _debug_unhandled_callback(call: CallbackQuery):
+    try:
+        data = call.data or ""
+        # only show debug for mines-related or admin
+        if str(data).startswith("mine") or call.from_user.id in ADMIN_IDS:
+            await call.answer(f"unhandled: {data[:50]}", show_alert=True)
+        else:
+            await call.answer()
+    except Exception:
+        try:
+            await call.answer()
+        except Exception:
+            pass
+
+
 async def main():
     await run_bot(None)
 
