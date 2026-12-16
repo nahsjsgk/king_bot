@@ -2215,13 +2215,25 @@ async def cb_close_panel(call: CallbackQuery):
                 raise RuntimeError("panel location missing or ambiguous; open a fresh panel")
             entry = matches[0]
             chat_id, message_id = entry[:2]
-            msg = await inst.client.get_messages(chat_id, ids=message_id)
+            msg = await inst.client.get_messages(chat_id, ids=message_id) if message_id else None
+            if not msg and nonce:
+                # The inline send can succeed without returning its Message.
+                # Find this panel by its unique, owner-specific close button.
+                expected = call.data.encode()
+                async for candidate in inst.client.iter_messages(chat_id, limit=100):
+                    rows = getattr(getattr(candidate, "reply_markup", None), "rows", []) or []
+                    if any(getattr(b, "data", None) == expected for row in rows for b in row.buttons):
+                        msg = candidate
+                        message_id = candidate.id
+                        break
             if not msg:
-                raise RuntimeError("panel message not found")
-            rows = getattr(getattr(msg, "reply_markup", None), "rows", []) or []
-            expected = call.data.encode()
-            if not any(getattr(b, "data", None) == expected for r in rows for b in r.buttons):
-                raise RuntimeError("close button did not match recorded message")
+                raise RuntimeError("panel message not found in its recorded chat")
+            # The owner-scoped random token was stored before sending. For old
+            # callbacks without a token, require an exact button match too.
+            if not nonce:
+                rows = getattr(getattr(msg, "reply_markup", None), "rows", []) or []
+                if not any(getattr(b, "data", None) == call.data.encode() for row in rows for b in row.buttons):
+                    raise RuntimeError("old panel button did not match recorded message")
             # Always answer promptly; changing a photo caption or text can fail
             # independently, but that must not prevent deleting the panel.
             await call.answer("پنل بسته شد")

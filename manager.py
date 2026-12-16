@@ -673,6 +673,17 @@ class UserbotInstance:
                 if not results:
                     await event.edit(f"❌ پنل پیدا نشد. BOT_USERNAME={BOT_USERNAME} و inline mode بات رو چک کن.")
                     return
+                # Register the chat before sending; Telethon may return None
+                # for an otherwise successful inline send.
+                try:
+                    locations = json.loads(self.db.get_setting(self.user_id, "panel_message_locations", "[]"))
+                    if not isinstance(locations, list):
+                        locations = []
+                    locations = locations[-99:] + [[int(event.chat_id), 0, panel_nonce]]
+                    self.db.set_setting(self.user_id, "panel_message_locations", json.dumps(locations))
+                except Exception:
+                    log.exception("Could not register panel location for %s", self.user_id)
+                    raise
                 try:
                     panel_message = await results[0].click(event.chat_id, hide_via=True)
                 except TypeError:
@@ -682,15 +693,13 @@ class UserbotInstance:
                         panel_message = await results[0].click(event.chat_id, reply_to=event.reply_to_msg_id)
                 if panel_message and getattr(panel_message, "id", None):
                     try:
-                        raw = self.db.get_setting(self.user_id, "panel_message_locations", "[]")
-                        locations = json.loads(raw)
-                        if not isinstance(locations, list):
-                            locations = []
-                        entry = [int(event.chat_id), int(panel_message.id), panel_nonce]
-                        locations = [x for x in locations if x != entry][-99:] + [entry]
+                        locations = json.loads(self.db.get_setting(self.user_id, "panel_message_locations", "[]"))
+                        for item in locations:
+                            if isinstance(item, list) and len(item) == 3 and item[2] == panel_nonce:
+                                item[1] = int(panel_message.id)
                         self.db.set_setting(self.user_id, "panel_message_locations", json.dumps(locations))
                     except Exception:
-                        log.exception("Could not store panel location for %s", self.user_id)
+                        log.exception("Could not update panel message id for %s", self.user_id)
                 try:
                     await event.delete()
                 except Exception:
