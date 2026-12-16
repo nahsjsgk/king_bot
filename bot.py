@@ -2178,8 +2178,11 @@ async def cb_close_panel(call: CallbackQuery):
     answered = False
     try:
         if not call.inline_message_id:
-            await call.message.edit_text("پنل بسته شد.", reply_markup=None)
-            await call.answer()
+            if call.message.photo:
+                await call.message.edit_caption(caption="پنل بسته شد.", reply_markup=None)
+            else:
+                await call.message.edit_text("پنل بسته شد.", reply_markup=None)
+            await call.answer("پنل بسته شد")
             answered = True
             await asyncio.sleep(0.5)
             await call.message.delete()
@@ -2202,8 +2205,11 @@ async def cb_close_panel(call: CallbackQuery):
             expected = f"close_panel:{owner_id}".encode()
             if not any(getattr(b, "data", None) == expected for r in rows for b in r.buttons):
                 raise RuntimeError("recorded message is not this panel")
-            await call.bot.edit_message_text("پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
-            await call.answer()
+            if getattr(msg, "media", None):
+                await call.bot.edit_message_caption(caption="پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+            else:
+                await call.bot.edit_message_text("پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+            await call.answer("پنل بسته شد")
             answered = True
             await asyncio.sleep(0.5)
             await inst.client.delete_messages(chat_id, [message_id])
