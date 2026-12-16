@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import struct
 import logging
 import time
 import json
@@ -2150,21 +2152,59 @@ async def cb_cmds_back(call: CallbackQuery):
     await call.answer("برگشتی به پنل اصلی")
 
 
+def _inline_message_number(inline_id: str) -> Optional[int]:
+    """Extract the message number from either Telegram inline ID format."""
+    try:
+        raw = base64.urlsafe_b64decode(inline_id + "=" * (-len(inline_id) % 4))
+        if len(raw) == 20:
+            return struct.unpack("<iiiq", raw)[1]
+        if len(raw) == 24:
+            return struct.unpack("<iqiq", raw)[2]
+    except (ValueError, TypeError, struct.error):
+        pass
+    return None
+
+
 @router.callback_query(F.data.startswith("close_panel:"))
 async def cb_close_panel(call: CallbackQuery):
-    uid_s = call.data.split(":", 1)[1]
-    owner_id = int(uid_s)
+    try:
+        owner_id = int(call.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    await call.answer("پنل بسته شد")
     try:
-        if call.inline_message_id:
-            await call.bot.edit_message_text("پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
-        else:
+        if not call.inline_message_id:
             await call.message.delete()
-    except Exception:
-        pass
+        else:
+            # Bot API cannot delete inline messages. Use the owner's userbot
+            # and only a location recorded when it sent this exact panel.
+            message_id = _inline_message_number(call.inline_message_id)
+            inst = manager.get_instance(owner_id) if manager is not None else None
+            if message_id is None or not inst or not inst.running or not inst.client:
+                raise RuntimeError("selfbot or inline message location unavailable")
+            locations = json.loads(db.get_setting(owner_id, "panel_message_locations", "[]"))
+            matches = [x for x in locations if isinstance(x, list) and len(x) == 2 and x[1] == message_id]
+            if len(matches) != 1:
+                raise RuntimeError("panel location not found or ambiguous")
+            chat_id = matches[0][0]
+            msg = await inst.client.get_messages(chat_id, ids=message_id)
+            if not msg or not getattr(msg, "out", False):
+                raise RuntimeError("recorded panel message not found")
+            rows = getattr(getattr(msg, "reply_markup", None), "rows", []) or []
+            expected = f"close_panel:{owner_id}".encode()
+            if not any(getattr(b, "data", None) == expected for r in rows for b in r.buttons):
+                raise RuntimeError("recorded message is not this panel")
+            await inst.client.delete_messages(chat_id, [message_id])
+            locations = [x for x in locations if x != matches[0]]
+            db.set_setting(owner_id, "panel_message_locations", json.dumps(locations))
+        expanded_state.pop(call.inline_message_id or str(call.message.message_id), None)
+        await call.answer("پنل پاک شد")
+    except Exception as exc:
+        log.warning("Could not delete panel for %s: %s", owner_id, exc)
+        await call.answer("پاک نشد؛ پنل جدید را با .پنل باز کن یا دستی پاکش کن.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("account_info:"))
