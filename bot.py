@@ -2181,7 +2181,7 @@ async def cb_close_panel(call: CallbackQuery):
             await call.message.edit_text("پنل بسته شد.", reply_markup=None)
             await call.answer()
             answered = True
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5)
             await call.message.delete()
         else:
             # Bot API cannot delete inline messages. Use the owner's userbot
@@ -2205,7 +2205,7 @@ async def cb_close_panel(call: CallbackQuery):
             await call.bot.edit_message_text("پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
             await call.answer()
             answered = True
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5)
             await inst.client.delete_messages(chat_id, [message_id])
             locations = [x for x in locations if x != matches[0]]
             db.set_setting(owner_id, "panel_message_locations", json.dumps(locations))
