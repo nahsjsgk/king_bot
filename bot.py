@@ -2109,7 +2109,7 @@ async def cb_sec_toggle(call: CallbackQuery):
         await call.answer("داده نامعتبر", show_alert=True)
         return
     if call.from_user.id != owner_id:
-        await call.answer("این پنل برای شما نیست.", alert=True)
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
     msg_key = call.inline_message_id or (str(call.message.message_id) if call.message else str(call.from_user.id))
     st = expanded_state.setdefault(msg_key, set())
@@ -2135,7 +2135,7 @@ async def cb_cmds_back(call: CallbackQuery):
     uid_s = call.data.split(":", 1)[1]
     owner_id = int(uid_s)
     if call.from_user.id != owner_id:
-        await call.answer("این پنل برای شما نیست.", alert=True)
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
     msg_key = call.inline_message_id or (str(call.message.message_id) if call.message else str(call.from_user.id))
     expanded_state.setdefault(msg_key, set())
@@ -2155,7 +2155,7 @@ async def cb_close_panel(call: CallbackQuery):
     uid_s = call.data.split(":", 1)[1]
     owner_id = int(uid_s)
     if call.from_user.id != owner_id:
-        await call.answer("این پنل برای شما نیست.", alert=True)
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
     await call.answer("پنل بسته شد")
     try:
@@ -2172,7 +2172,7 @@ async def cb_account_info_panel(call: CallbackQuery):
     uid_s = call.data.split(":", 1)[1]
     owner_id = int(uid_s)
     if call.from_user.id != owner_id:
-        await call.answer("این پنل برای شما نیست.", alert=True)
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
     text, markup = build_account_info(owner_id)
     try:
@@ -2223,6 +2223,9 @@ async def cb_set_font(call: CallbackQuery):
     if target not in ("name", "bio", "msg"):
         await call.answer("نامعتبر", show_alert=True)
         return
+    if font_key not in {key for key, _ in FONT_LIST} | {"off"}:
+        await call.answer("فونت نامعتبر است", show_alert=True)
+        return
     key_map = {"name": "name_font", "bio": "bio_font", "msg": "msg_font"}
     db.set_setting(owner_id, key_map[target], font_key)
 
@@ -2230,28 +2233,19 @@ async def cb_set_font(call: CallbackQuery):
     if target == "msg":
         db.set_setting(owner_id, "msg_font_on", "on" if font_key != "off" else "off")
 
-    # Apply immediately when possible (and when not overridden by clock)
-    applied_note = ""
-    if target == "name" and manager is not None and not db.is_on(owner_id, "name_clock"):
-        base = (db.get_setting(owner_id, "base_name", "") or "").strip()
-        if base:
+    # Apply against the current profile state, including a running clock.
+    if target in ("name", "bio"):
+        if manager is None:
+            note = "فونت ذخیره شد، اما سلف فعال نیست و اعمال نشد."
+        else:
             try:
-                ok, _msg = await manager.apply_name(owner_id, base)
-                if ok:
-                    applied_note = " و اعمال شد"
+                _, note = await manager.apply_profile_font(owner_id, target)
             except Exception:
-                pass
-    if target == "bio" and manager is not None and not db.is_on(owner_id, "bio_clock"):
-        base = (db.get_setting(owner_id, "base_bio", "") or "").strip()
-        if base:
-            try:
-                ok, _msg = await manager.apply_bio(owner_id, base)
-                if ok:
-                    applied_note = " و اعمال شد"
-            except Exception:
-                pass
-
-    await call.answer(f"فونت تنظیم شد{applied_note} ✅")
+                log.exception("Could not apply profile font for %s", owner_id)
+                note = "فونت ذخیره شد ولی اعمال نشد؛ دوباره تلاش کن."
+        await call.answer(note, show_alert=True)
+    else:
+        await call.answer("فونت تنظیم شد ✅")
 
     # refresh menu (return to same page)
     ret_map = {
@@ -2408,7 +2402,19 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    new_state = db.toggle_setting(owner_id, setting)
+    if not find_menu_for_toggle(setting):
+        await call.answer("تنظیم نامعتبر است", show_alert=True)
+        return
+    try:
+        new_state = db.toggle_setting(owner_id, setting)
+    except Exception:
+        log.exception("Failed to toggle %s for %s", setting, owner_id)
+        await call.answer("خطا در ذخیره تنظیمات؛ دوباره تلاش کن", show_alert=True)
+        return
+    if setting == "name_clock" and not new_state:
+        # Persist the restoration request so it survives a stopped selfbot.
+        db.set_setting(owner_id, "name_clock_restore_pending", "on")
+
     # Keep legacy pv_lock_all in sync when using new PV lock toggles
     if setting in ("pv_lock_delete", "pv_lock_clear_chat"):
         # if either new toggle is on, ensure legacy key doesn't conflict; if both off, turn legacy off
@@ -2455,8 +2461,11 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
                 await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
             else:
                 await call.message.edit_text(text, reply_markup=markup)
+        except TelegramBadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                log.warning("Could not refresh toggle panel: %s", exc)
         except Exception:
-            pass
+            log.exception("Could not refresh toggle panel")
 
 
 @router.callback_query(F.data.startswith("seen_all:"))
@@ -2468,7 +2477,7 @@ async def cb_seen_all_panel(call: CallbackQuery):
         await call.answer("داده نامعتبر", show_alert=True)
         return
     if call.from_user.id != owner_id:
-        await call.answer("این پنل برای شما نیست.", alert=True)
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
     val = "on" if mode == "on" else "off"
     for k in ("seen_ch", "seen_gr", "seen_pv", "seen_bot"):
@@ -2495,7 +2504,7 @@ async def cb_submenu_open(call: CallbackQuery):
     except Exception:
         return
     if call.from_user.id != owner_id:
-        await call.answer("این پنل برای شما نیست.", alert=True)
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
     known = {cb_key for _, _, items in SECTIONS for _, cb_key, _ in items}
     if menu_key not in known:

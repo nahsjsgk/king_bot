@@ -176,6 +176,8 @@ class UserbotInstance:
                 # Time/clock on name
                 try:
                     if self.db.is_on(uid, "name_clock"):
+                        if self.db.is_on(uid, "name_clock_restore_pending"):
+                            self.db.set_setting(uid, "name_clock_restore_pending", "off")
                         base = (self.db.get_setting(uid, "base_name", "") or None)
                         if base:
                             # clean accidental duplicated time suffixes
@@ -199,7 +201,18 @@ class UserbotInstance:
                             except Exception as e:
                                 log.warning("name_clock update failed: %s", e)
                     else:
-                        # if clock turned off, reset so next enable reapplies cleanly
+                        # A persisted request also works when the selfbot was offline
+                        # when the panel switch was pressed. Retry on Telegram errors.
+                        if self.db.is_on(uid, "name_clock_restore_pending"):
+                            base = (self.db.get_setting(uid, "base_name", "") or "").strip()
+                            if base:
+                                font_key = self.db.get_setting(uid, "name_font", "off") or "off"
+                                display = apply_font(base, font_key)
+                                await self.client(UpdateProfileRequest(first_name=display[:64]))
+                                self.db.set_setting(uid, "name_clock_restore_pending", "off")
+                                log.info("name restored after clock disabled for %s", uid)
+                            else:
+                                log.warning("Cannot restore name clock for %s: base name missing", uid)
                         self._last_name_applied = None
                 except Exception as e:
                     log.warning("name_clock block error for %s: %s", uid, e)
@@ -1085,14 +1098,13 @@ class UserbotInstance:
                     return
                 # if font handler is active, let font handler handle it
                 font_key = self.db.get_setting(uid, "msg_font", "off") or "off"
-                if font_key and font_key != "off":
+                if font_key and font_key != "off" and self.db.is_on(uid, "msg_font_on"):
+                    return
+                if not self.db.is_on(uid, "premium_emoji"):
                     return
                 mapping = _get_premium_emoji_map(uid)
                 if not mapping:
                     return
-                # auto-heal toggle
-                if not self.db.is_on(uid, "premium_emoji"):
-                    self.db.set_setting(uid, "premium_emoji", "on")
                 if not any(k in txt for k in mapping.keys()):
                     return
                 entities = _build_premium_entities(txt, mapping)
@@ -1943,14 +1955,8 @@ class UserbotInstance:
                     return
                 font_key = self.db.get_setting(uid, "msg_font", "off") or "off"
                 font_on = self.db.get_setting(uid, "msg_font_on", "off") == "on"
-                # active if a font is selected AND (toggle is on OR toggle was never explicitly set but font was picked)
-                if not font_key or font_key == "off":
+                if not font_on or not font_key or font_key == "off":
                     return
-                if not font_on:
-                    # auto-heal: if a font is selected but toggle is off, treat as on
-                    # (user selected a font from panel)
-                    self.db.set_setting(uid, "msg_font_on", "on")
-                    font_on = True
                 text = event.raw_text or event.text or ""
                 if not text:
                     return
@@ -1981,8 +1987,6 @@ class UserbotInstance:
                         pass
 
                 premium_map = _get_premium_emoji_map(uid)
-                if premium_map and not self.db.is_on(uid, "premium_emoji"):
-                    self.db.set_setting(uid, "premium_emoji", "on")
                 if not self.db.is_on(uid, "premium_emoji"):
                     premium_map = {}
 
@@ -2132,6 +2136,52 @@ class SelfbotManager:
 
     def get_instance(self, user_id: int):
         return self.instances.get(user_id)
+
+    async def apply_profile_font(self, user_id: int, target: str) -> tuple[bool, str]:
+        """Apply the selected font to the live profile, including an active clock."""
+        inst = self.instances.get(user_id)
+        if not inst or not inst.client or not inst.running:
+            return False, "فونت ذخیره شد، اما سلف فعال نیست و اعمال نشد."
+        try:
+            if target == "name":
+                base = (self.db.get_setting(user_id, "base_name", "") or "").strip()
+                if not base:
+                    me = await inst.client.get_me()
+                    base = (getattr(me, "first_name", "") or "").strip()
+                    if self.db.is_on(user_id, "name_clock"):
+                        base = base.rsplit(" | ", 1)[0].strip()
+                    if not base:
+                        return False, "فونت ذخیره شد؛ ابتدا اسم پایه را تنظیم کن."
+                    self.db.set_setting(user_id, "base_name", base)
+                font = self.db.get_setting(user_id, "name_font", "off") or "off"
+                display = apply_font(base, font)
+                clock = self.db.is_on(user_id, "name_clock")
+                if clock:
+                    display += " | " + apply_font(iran_now().strftime("%H:%M"), font)
+                await inst.client(UpdateProfileRequest(first_name=display[:64]))
+                inst._last_name_applied = display if clock else None
+            elif target == "bio":
+                font = self.db.get_setting(user_id, "bio_font", "off") or "off"
+                clock = self.db.is_on(user_id, "bio_clock")
+                if clock:
+                    display = apply_font(iran_now().strftime("%H:%M"), font)
+                else:
+                    base = self.db.get_setting(user_id, "base_bio", "") or ""
+                    if not base:
+                        full = await inst.client(GetFullUserRequest("me"))
+                        base = getattr(full.full_user, "about", "") or ""
+                        if not base:
+                            return False, "فونت ذخیره شد؛ ابتدا بیو را تنظیم کن."
+                        self.db.set_setting(user_id, "base_bio", base[:70])
+                    display = apply_font(base, font)
+                await inst.client(UpdateProfileRequest(about=display[:70]))
+                inst._last_bio_applied = display if clock else None
+            else:
+                return False, "نوع فونت نامعتبر است."
+            return True, "فونت روی پروفایل اعمال شد ✅"
+        except Exception as exc:
+            log.warning("Could not apply %s font for %s: %s", target, user_id, exc)
+            return False, "فونت ذخیره شد، اما تلگرام تغییر پروفایل را نپذیرفت؛ دوباره تلاش کن."
 
     async def apply_name(self, user_id: int, name: str) -> tuple[bool, str]:
         """Set profile name now (and store as base_name). Returns (ok, message)."""
