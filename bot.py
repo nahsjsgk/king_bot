@@ -2175,8 +2175,13 @@ async def cb_close_panel(call: CallbackQuery):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
+    answered = False
     try:
         if not call.inline_message_id:
+            await call.message.edit_text("پنل بسته شد.", reply_markup=None)
+            await call.answer()
+            answered = True
+            await asyncio.sleep(2)
             await call.message.delete()
         else:
             # Bot API cannot delete inline messages. Use the owner's userbot
@@ -2197,14 +2202,18 @@ async def cb_close_panel(call: CallbackQuery):
             expected = f"close_panel:{owner_id}".encode()
             if not any(getattr(b, "data", None) == expected for r in rows for b in r.buttons):
                 raise RuntimeError("recorded message is not this panel")
+            await call.bot.edit_message_text("پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+            await call.answer()
+            answered = True
+            await asyncio.sleep(2)
             await inst.client.delete_messages(chat_id, [message_id])
             locations = [x for x in locations if x != matches[0]]
             db.set_setting(owner_id, "panel_message_locations", json.dumps(locations))
         expanded_state.pop(call.inline_message_id or str(call.message.message_id), None)
-        await call.answer("پنل پاک شد")
     except Exception as exc:
-        log.warning("Could not delete panel for %s: %s", owner_id, exc)
-        await call.answer("پاک نشد؛ پنل جدید را با .پنل باز کن یا دستی پاکش کن.", show_alert=True)
+        log.warning("Could not close or delete panel for %s: %s", owner_id, exc)
+        if not answered:
+            await call.answer("پاک نشد؛ پنل جدید را با .پنل باز کن یا دستی پاکش کن.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("account_info:"))
