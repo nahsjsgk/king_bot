@@ -1151,7 +1151,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
     return defs.get(key, d)
 
 
-def build_main_panel(owner_id: int, msg_key: str) -> Tuple[str, InlineKeyboardMarkup]:
+def build_main_panel(owner_id: int, msg_key: str, close_nonce: str = "") -> Tuple[str, InlineKeyboardMarkup]:
     text = PANEL_TITLE
     exp = expanded_state.get(msg_key, set())
     kb = InlineKeyboardBuilder()
@@ -1185,7 +1185,17 @@ def build_main_panel(owner_id: int, msg_key: str) -> Tuple[str, InlineKeyboardMa
     kb.row(
         InlineKeyboardButton(text="حساب کاربری", callback_data=f"account_info:{owner_id}", style="primary"),
     )
-    kb.row(InlineKeyboardButton(text="✕ بستن پنل", callback_data=f"close_panel:{owner_id}", style="danger"))
+    if not close_nonce and not msg_key.startswith("inline:"):
+        try:
+            mid = _inline_message_number(msg_key)
+            saved = json.loads(db.get_setting(owner_id, "panel_message_locations", "[]"))
+            found = [x[2] for x in saved if isinstance(x, list) and len(x) == 3 and x[1] == mid]
+            if len(found) == 1:
+                close_nonce = found[0]
+        except Exception:
+            log.exception("Could not recover panel close token for %s", owner_id)
+    close_data = f"close_panel:{owner_id}" + (f":{close_nonce}" if close_nonce else "")
+    kb.row(InlineKeyboardButton(text="✕ بستن پنل", callback_data=close_data, style="danger"))
     return text, kb.as_markup()
 
 
@@ -2053,7 +2063,10 @@ async def inline_panel(query: InlineQuery):
     owner_id = query.from_user.id
     msg_key = f"inline:{owner_id}"
     expanded_state.setdefault(msg_key, set())
-    text, markup = build_main_panel(owner_id, msg_key)
+    nonce = q.split(":", 1)[1] if q.startswith("panel:") else ""
+    if not (nonce.isalnum() and len(nonce) <= 16):
+        nonce = ""
+    text, markup = build_main_panel(owner_id, msg_key, close_nonce=nonce)
 
     results = []
     # 1) Public URL (best for inline photo)
@@ -2168,14 +2181,17 @@ def _inline_message_number(inline_id: str) -> Optional[int]:
 @router.callback_query(F.data.startswith("close_panel:"))
 async def cb_close_panel(call: CallbackQuery):
     try:
-        owner_id = int(call.data.split(":", 1)[1])
+        parts = call.data.split(":")
+        owner_id = int(parts[1])
+        nonce = parts[2] if len(parts) == 3 else ""
+        if len(parts) not in (2, 3):
+            raise ValueError("invalid callback")
     except (ValueError, IndexError):
         await call.answer("داده نامعتبر", show_alert=True)
         return
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    answered = False
     try:
         if not call.inline_message_id:
             if call.message.photo:
@@ -2183,43 +2199,50 @@ async def cb_close_panel(call: CallbackQuery):
             else:
                 await call.message.edit_text("پنل بسته شد.", reply_markup=None)
             await call.answer("پنل بسته شد")
-            answered = True
             await asyncio.sleep(0.5)
             await call.message.delete()
         else:
-            # Bot API cannot delete inline messages. Use the owner's userbot
-            # and only a location recorded when it sent this exact panel.
-            message_id = _inline_message_number(call.inline_message_id)
             inst = manager.get_instance(owner_id) if manager is not None else None
-            if message_id is None or not inst or not inst.running or not inst.client:
-                raise RuntimeError("selfbot or inline message location unavailable")
+            if not inst or not inst.running or not inst.client:
+                raise RuntimeError("selfbot is not running")
             locations = json.loads(db.get_setting(owner_id, "panel_message_locations", "[]"))
-            matches = [x for x in locations if isinstance(x, list) and len(x) == 2 and x[1] == message_id]
-            if len(matches) != 1:
-                raise RuntimeError("panel location not found or ambiguous")
-            chat_id = matches[0][0]
-            msg = await inst.client.get_messages(chat_id, ids=message_id)
-            if not msg or not getattr(msg, "out", False):
-                raise RuntimeError("recorded panel message not found")
-            rows = getattr(getattr(msg, "reply_markup", None), "rows", []) or []
-            expected = f"close_panel:{owner_id}".encode()
-            if not any(getattr(b, "data", None) == expected for r in rows for b in r.buttons):
-                raise RuntimeError("recorded message is not this panel")
-            if getattr(msg, "media", None):
-                await call.bot.edit_message_caption(caption="پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+            if nonce:
+                matches = [x for x in locations if isinstance(x, list) and len(x) == 3 and x[2] == nonce]
             else:
-                await call.bot.edit_message_text("پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+                message_id = _inline_message_number(call.inline_message_id)
+                matches = [x for x in locations if isinstance(x, list) and len(x) >= 2 and x[1] == message_id]
+            if len(matches) != 1:
+                raise RuntimeError("panel location missing or ambiguous; open a fresh panel")
+            entry = matches[0]
+            chat_id, message_id = entry[:2]
+            msg = await inst.client.get_messages(chat_id, ids=message_id)
+            if not msg:
+                raise RuntimeError("panel message not found")
+            rows = getattr(getattr(msg, "reply_markup", None), "rows", []) or []
+            expected = call.data.encode()
+            if not any(getattr(b, "data", None) == expected for r in rows for b in r.buttons):
+                raise RuntimeError("close button did not match recorded message")
+            # Always answer promptly; changing a photo caption or text can fail
+            # independently, but that must not prevent deleting the panel.
             await call.answer("پنل بسته شد")
-            answered = True
+            try:
+                if getattr(msg, "media", None):
+                    await call.bot.edit_message_caption(caption="پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+                else:
+                    await call.bot.edit_message_text("پنل بسته شد.", inline_message_id=call.inline_message_id, reply_markup=None)
+            except Exception:
+                log.exception("Could not update panel close notice for %s", owner_id)
             await asyncio.sleep(0.5)
             await inst.client.delete_messages(chat_id, [message_id])
-            locations = [x for x in locations if x != matches[0]]
+            locations = [x for x in locations if x != entry]
             db.set_setting(owner_id, "panel_message_locations", json.dumps(locations))
         expanded_state.pop(call.inline_message_id or str(call.message.message_id), None)
     except Exception as exc:
-        log.warning("Could not close or delete panel for %s: %s", owner_id, exc)
-        if not answered:
-            await call.answer("پاک نشد؛ پنل جدید را با .پنل باز کن یا دستی پاکش کن.", show_alert=True)
+        log.exception("Could not close panel for %s: %s", owner_id, exc)
+        try:
+            await call.answer("پنل پاک نشد؛ دوباره با .پنل باز کن.", show_alert=True)
+        except Exception:
+            pass
 
 
 @router.callback_query(F.data.startswith("account_info:"))

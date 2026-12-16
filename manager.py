@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 import json
+import secrets
 import os
 import re
 from datetime import datetime, timezone, timedelta
@@ -667,7 +668,8 @@ class UserbotInstance:
                         pass
                 if bot_entity is None:
                     bot_entity = BOT_USERNAME
-                results = await event.client.inline_query(bot_entity, "panel")
+                panel_nonce = secrets.token_hex(6)
+                results = await event.client.inline_query(bot_entity, f"panel:{panel_nonce}")
                 if not results:
                     await event.edit(f"❌ پنل پیدا نشد. BOT_USERNAME={BOT_USERNAME} و inline mode بات رو چک کن.")
                     return
@@ -684,7 +686,7 @@ class UserbotInstance:
                         locations = json.loads(raw)
                         if not isinstance(locations, list):
                             locations = []
-                        entry = [int(event.chat_id), int(panel_message.id)]
+                        entry = [int(event.chat_id), int(panel_message.id), panel_nonce]
                         locations = [x for x in locations if x != entry][-99:] + [entry]
                         self.db.set_setting(self.user_id, "panel_message_locations", json.dumps(locations))
                     except Exception:
