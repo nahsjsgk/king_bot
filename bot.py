@@ -2495,6 +2495,27 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
     if not find_menu_for_toggle(setting):
         await call.answer("تنظیم نامعتبر است", show_alert=True)
         return
+    if setting == "name_clock" and not db.is_on(owner_id, "name_clock"):
+        # Always take the actual current profile name, not an old saved base.
+        inst = manager.get_instance(owner_id) if manager is not None else None
+        if not inst or not inst.running or not inst.client:
+            await call.answer("برای روشن کردن ساعت، اول سلف را فعال کن.", show_alert=True)
+            return
+        try:
+            me = await inst.client.get_me()
+            current = (getattr(me, "first_name", "") or "").strip()
+            if not current:
+                raise ValueError("empty current profile name")
+            # A quick off/on can happen before the previous clock is removed.
+            previous_clock = getattr(inst, "_last_name_applied", None)
+            saved_base = (db.get_setting(owner_id, "base_name", "") or "").strip()
+            if previous_clock and current == previous_clock[:64] and saved_base:
+                current = saved_base
+            db.set_setting(owner_id, "base_name", current[:64])
+        except Exception:
+            log.exception("Could not read current profile name for %s", owner_id)
+            await call.answer("اسم فعلی دریافت نشد؛ دوباره تلاش کن.", show_alert=True)
+            return
     try:
         new_state = db.toggle_setting(owner_id, setting)
     except Exception:

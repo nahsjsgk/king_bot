@@ -180,12 +180,6 @@ class UserbotInstance:
                         if self.db.is_on(uid, "name_clock_restore_pending"):
                             self.db.set_setting(uid, "name_clock_restore_pending", "off")
                         base = (self.db.get_setting(uid, "base_name", "") or None)
-                        if base:
-                            # clean accidental duplicated time suffixes
-                            cleaned = re.sub(r'(\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*)+$', '', base).strip()
-                            if cleaned and cleaned != base:
-                                base = cleaned
-                                self.db.set_setting(uid, "base_name", base)
                         if not base:
                             current = getattr(self.me, 'first_name', None) or "KING"
                             base = re.sub(r'(\s*[|•-]\s*\d{1,2}:\d{2}(:\d{2})?\s*)+$', '', current).strip() or "KING"
