@@ -644,7 +644,7 @@ class UserbotInstance:
             except Exception:
                 pass
 
-        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.پنل$"))
+        @c.on(events.NewMessage(outgoing=True, pattern=r"^\.?پنل$"))
         async def panel_cmd(event):
             try:
                 bot_entity = None
@@ -1610,7 +1610,7 @@ class UserbotInstance:
         async def help_cmd(event):
             await event.edit(
                 "راهنمای KING\n\n"
-                ".پنل — باز کردن پنل\n"
+                "پنل یا .پنل — باز کردن پنل\n"
                 "اسم <نام> — تغییر اسم\n"
                 "بیو <متن> — تغییر بیو\n"
                 "حساب <عبارت> — ماشین حساب\n"
