@@ -84,6 +84,8 @@ class UserbotInstance:
         self.running = False
         self._last_name_applied = None
         self._last_bio_applied = None
+        self._settings_changed = asyncio.Event()
+        self._last_online_sent = 0.0
         self._last_diamond_minute = None
         self._forcejoin_warned = {}  # sender_id -> ts
         self._pvlock_warned = {}  # sender_id -> ts
@@ -134,7 +136,6 @@ class UserbotInstance:
 
     async def _background_loop(self):
         """Apply enabled features periodically (Iran time)."""
-        await asyncio.sleep(3)
         while self.running and self.client:
             try:
                 uid = self.user_id
@@ -167,10 +168,14 @@ class UserbotInstance:
                 # Auto online
                 try:
                     if self.db.is_on(uid, "always_online"):
-                        try:
-                            await self.client(UpdateStatusRequest(offline=False))
-                        except Exception:
-                            pass
+                        if time.monotonic() - self._last_online_sent >= 50:
+                            try:
+                                await self.client(UpdateStatusRequest(offline=False))
+                                self._last_online_sent = time.monotonic()
+                            except Exception as e:
+                                log.warning("always_online update failed for %s: %s", uid, e)
+                    else:
+                        self._last_online_sent = 0.0
                 except Exception as e:
                     log.warning("always_online error for %s: %s", uid, e)
 
@@ -260,8 +265,13 @@ class UserbotInstance:
             except Exception as e:
                 log.warning("background loop error: %s", e)
 
-            # Check every 1s. Equality checks prevent duplicate API calls.
-            await asyncio.sleep(1)
+            # Wake immediately on panel changes; still check time once per second.
+            try:
+                await asyncio.wait_for(self._settings_changed.wait(), timeout=1)
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                self._settings_changed.clear()
 
     async def _get_bot_entity_cached(self):
         if getattr(self, "_bot_entity_cache", None) is not None:

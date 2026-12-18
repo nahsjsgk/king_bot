@@ -2539,6 +2539,13 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
     if setting == "auto_reaction_big" and new_state:
         db.set_setting(owner_id, "auto_reaction", "off")
 
+    # Event-driven settings are read from DB on the next message. Wake the
+    # background task as well for clock/online changes, without waiting a tick.
+    if manager is not None:
+        inst = manager.get_instance(owner_id)
+        if inst is not None and getattr(inst, "_settings_changed", None) is not None:
+            inst._settings_changed.set()
+
     # Special: auto_reaction asks for emoji when enabled (if not set)
     if setting in ("auto_reaction", "auto_reaction_big") and new_state:
         emoji = (db.get_setting(owner_id, "reaction_emoji", "") or "").strip()
