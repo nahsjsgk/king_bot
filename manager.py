@@ -611,6 +611,15 @@ class UserbotInstance:
                                     log.warning("force_join warn send failed: %s", e)
                             return
 
+                # Secretary: reply once to each incoming human private message.
+                # The two panel modes share one text and never send duplicates.
+                if is_private and not is_bot and sender_id and sender_id != uid and (self.db.is_on(uid, "auto_reply") or self.db.is_on(uid, "secretary")):
+                    try:
+                        reply_text = (self.db.get_setting(uid, "secretary_text", "فعلا در دسترس نیستم🙏") or "فعلا در دسترس نیستم🙏")
+                        await event.reply(reply_text, parse_mode=None)
+                    except Exception as exc:
+                        log.warning("secretary reply failed for %s: %s", uid, exc)
+
                 do_seen = False
                 if is_private and is_bot and self.db.is_on(uid, "seen_bot"):
                     do_seen = True

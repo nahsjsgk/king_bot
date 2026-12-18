@@ -17,6 +17,7 @@ from aiogram.types import (
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.base import StorageKey
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
@@ -140,6 +141,10 @@ class SelfActivate(StatesGroup):
     waiting_phone = State()
     waiting_code = State()
     waiting_password = State()
+
+
+class SecretarySetup(StatesGroup):
+    waiting_text = State()
 
 
 class ReactionSetup(StatesGroup):
@@ -1103,8 +1108,8 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "auto_mew_commands": {"title":"میو خودکار","text":f"میو خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_mew')}","buttons":[[(f"میو خودکار: {on_off_label(owner_id,'auto_mew')}",f"toggle:auto_mew:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "auto_pishi_commands": {"title":"پیشی خودکار","text":f"پیشی خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_pishi')}","buttons":[[(f"پیشی خودکار: {on_off_label(owner_id,'auto_pishi')}",f"toggle:auto_pishi:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "auto_fish_commands": {"title":"ماهیگیری خودکار","text":f"ماهیگیری خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_fish')}","buttons":[[(f"ماهیگیری خودکار: {on_off_label(owner_id,'auto_fish')}",f"toggle:auto_fish:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "auto_reply_commands": {"title":"منشی خودکار","text":f"منشی خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_reply')}\n\nپاسخ خودکار به پیام‌های پیوی.","buttons":[[(f"منشی خودکار: {on_off_label(owner_id,'auto_reply')}",f"toggle:auto_reply:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "secretary_commands": {"title":"منشی حرفه‌ای","text":f"منشی حرفه‌ای\n\nوضعیت: {on_off_fa(owner_id,'secretary')}","buttons":[[(f"منشی حرفه‌ای: {on_off_label(owner_id,'secretary')}",f"toggle:secretary:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "auto_reply_commands": {"title":"منشی خودکار","text":f"منشی خودکار\n\nوضعیت: {on_off_fa(owner_id,'auto_reply')}\nمتن فعلی: {html.escape(db.get_setting(owner_id, 'secretary_text', 'فعلا در دسترس نیستم🙏') or 'فعلا در دسترس نیستم🙏')}\n\nدر پیوی به پیام‌های دریافتی پاسخ می‌دهد.","buttons":[[(f"منشی خودکار: {on_off_label(owner_id,'auto_reply')}",f"toggle:auto_reply:{owner_id}")],[("✏️ متن دلخواه",f"secretary_text:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "secretary_commands": {"title":"منشی حرفه‌ای","text":f"منشی حرفه‌ای\n\nوضعیت: {on_off_fa(owner_id,'secretary')}\nمتن فعلی: {html.escape(db.get_setting(owner_id, 'secretary_text', 'فعلا در دسترس نیستم🙏') or 'فعلا در دسترس نیستم🙏')}\n\nدر پیوی به پیام‌های دریافتی پاسخ می‌دهد.","buttons":[[(f"منشی حرفه‌ای: {on_off_label(owner_id,'secretary')}",f"toggle:secretary:{owner_id}")],[("✏️ متن دلخواه",f"secretary_text:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "keyword_reply_commands": {"title":"پاسخ خودکار","text":"پاسخ خودکار (کلمه‌کلیدی)\n\nافزودن: پاسخ <کلمه> | <متن>\nحذف: حذف پاسخ <کلمه>\nلیست: لیست پاسخ","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "tabchi_commands": {"title":"تبچی خودکار","text":f"تبچی خودکار\n\nوضعیت: {on_off_fa(owner_id,'tabchi')}","buttons":[[(f"تبچی: {on_off_label(owner_id,'tabchi')}",f"toggle:tabchi:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "banner_commands": {"title":"بنر خودکار","text":f"بنر خودکار\n\nوضعیت: {on_off_fa(owner_id,'banner')}","buttons":[[(f"بنر خودکار: {on_off_label(owner_id,'banner')}",f"toggle:banner:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -2273,6 +2278,47 @@ async def cb_account_info_panel(call: CallbackQuery):
     except Exception:
         pass
     await call.answer()
+
+
+@router.callback_query(F.data.startswith("secretary_text:"))
+async def cb_secretary_text(call: CallbackQuery, state: FSMContext):
+    try:
+        owner_id = int(call.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    private_state = FSMContext(storage=state.storage, key=StorageKey(bot_id=call.bot.id, chat_id=owner_id, user_id=owner_id))
+    try:
+        await call.bot.send_message(owner_id, "✏️ متن دلخواه منشی را همین‌جا بفرست. برای لغو /cancel را بزن.")
+        await private_state.set_state(SecretarySetup.waiting_text)
+        await private_state.update_data(owner_id=owner_id)
+        await call.answer("متن را در پیوی ربات بفرست")
+    except Exception:
+        log.exception("Cannot start secretary text setup for %s", owner_id)
+        await call.answer("ابتدا ربات را در پیوی استارت کن.", show_alert=True)
+
+
+@router.message(SecretarySetup.waiting_text)
+async def secretary_text_receive(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        return
+    data = await state.get_data()
+    if data.get("owner_id") != message.from_user.id:
+        return
+    text = (message.text or "").strip()
+    if text in ("/cancel", "لغو"):
+        await state.clear()
+        await message.answer("لغو شد.")
+        return
+    if not text or len(text) > 3000:
+        await message.answer("یک متن بین ۱ تا ۳۰۰۰ نویسه بفرست.")
+        return
+    db.set_setting(message.from_user.id, "secretary_text", text)
+    await state.clear()
+    await message.answer("✅ متن منشی ذخیره شد و از پیام بعدی اعمال می‌شود.")
 
 
 @router.callback_query(F.data.startswith("set_reaction_emoji:"))
