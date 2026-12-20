@@ -85,6 +85,7 @@ class UserbotInstance:
         self.running = False
         self._last_name_applied = None
         self._last_bio_applied = None
+        self._panel_prompts = {}
         self._settings_changed = asyncio.Event()
         self._last_online_sent = 0.0
         self._last_diamond_minute = None
@@ -371,6 +372,59 @@ class UserbotInstance:
 
     def _register_handlers(self):
         c = self.client
+
+        @c.on(events.NewMessage(outgoing=True))
+        async def panel_prompt_reply(event):
+            key = (event.chat_id, getattr(event, "reply_to_msg_id", None))
+            field = self._panel_prompts.get(key)
+            if not field:
+                return
+            text = (event.raw_text or "").strip()
+            if text in ("لغو", "/cancel"):
+                self._panel_prompts.pop(key, None)
+                await event.edit("لغو شد.")
+                return
+            try:
+                if not text or len(text) > (3000 if field in ("secretary_text", "spam_text") else 128):
+                    raise ValueError("متن معتبر بفرست")
+                if field in ("spam_count", "spam_delay"):
+                    value = text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩٫", "01234567890123456789."))
+                    if field == "spam_count":
+                        if not value.isascii() or not value.isdigit() or int(value) < 1:
+                            raise ValueError("تعداد باید عدد صحیح مثبت باشد")
+                        text = str(int(value))
+                    else:
+                        delay = float(value)
+                        if not math.isfinite(delay) or delay < 0:
+                            raise ValueError("فاصله باید عدد غیرمنفی باشد")
+                        text = str(delay)
+                if field in ("spam_target", "force_join_target") and any(c.isspace() for c in text):
+                    raise ValueError("یک آیدی یا لینک بفرست")
+                if field == "reaction_emoji":
+                    text = text.split()[0]
+                if field in ("base_name", "base_bio"):
+                    limit = 64 if field == "base_name" else 70
+                    if len(text) > limit:
+                        raise ValueError("متن بیش از حد طولانی است")
+                    self.db.set_setting(self.user_id, field, text)
+                    font = self.db.get_setting(self.user_id, "name_font" if field == "base_name" else "bio_font", "off") or "off"
+                    clock = self.db.is_on(self.user_id, "name_clock" if field == "base_name" else "bio_clock")
+                    display = apply_font(text, font)
+                    if clock:
+                        clock_text = apply_font(iran_now().strftime("%H:%M"), font)
+                        display = f"{display} | {clock_text}" if field == "base_name" else clock_text
+                    await self.client(UpdateProfileRequest(**({"first_name": display[:64]} if field == "base_name" else {"about": display[:70]})))
+                    self._settings_changed.set()
+                else:
+                    self.db.set_setting(self.user_id, field, text)
+                self._panel_prompts.pop(key, None)
+                await event.edit("✅ تنظیم ذخیره شد.")
+            except Exception as exc:
+                log.warning("Panel reply setting error for %s: %s", self.user_id, exc)
+                try:
+                    await event.respond("❌ مقدار معتبر نیست یا اعمال نشد؛ دوباره روی پیام تنظیم ریپلای کن.")
+                except Exception:
+                    pass
 
         @c.on(events.NewMessage(incoming=True))
         async def auto_seen_handler(event):

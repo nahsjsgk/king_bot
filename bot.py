@@ -2285,6 +2285,45 @@ async def cb_account_info_panel(call: CallbackQuery):
     await call.answer()
 
 
+async def _ask_in_panel_chat(call: CallbackQuery, owner_id: int, field: str, prompt: str) -> bool:
+    """Send a reply prompt from the selfbot in the panel's chat."""
+    inst = manager.get_instance(owner_id) if manager is not None else None
+    if not inst or not inst.running or not inst.client:
+        await call.answer("سلف فعال نیست.", show_alert=True)
+        return False
+    try:
+        if call.inline_message_id:
+            mid = _inline_message_number(call.inline_message_id)
+            locations = json.loads(db.get_setting(owner_id, "panel_message_locations", "[]"))
+            matches = []
+            for entry in locations:
+                if not isinstance(entry, list) or len(entry) < 2 or not mid or entry[1] not in (0, mid):
+                    continue
+                try:
+                    msg = await inst.client.get_messages(entry[0], ids=mid)
+                    rows = getattr(getattr(msg, "reply_markup", None), "rows", []) or []
+                    if any(getattr(button, "data", None) == call.data.encode() for row in rows for button in row.buttons):
+                        matches.append((entry[0], mid))
+                except Exception:
+                    continue
+            matches = list(dict.fromkeys(matches))
+            if len(matches) != 1:
+                raise ValueError("panel location unknown; open a new panel")
+            chat_id, panel_id = matches[0]
+        else:
+            chat_id, panel_id = call.message.chat.id, call.message.message_id
+        sent = await inst.client.send_message(chat_id, prompt + "\nروی همین پیام ریپلای کن؛ برای لغو «لغو» بفرست.", reply_to=panel_id, parse_mode=None)
+        if not sent or not sent.id:
+            raise ValueError("prompt message not returned")
+        inst._panel_prompts[(chat_id, sent.id)] = field
+        await call.answer("روی پیام تنظیم ریپلای کن")
+        return True
+    except Exception as exc:
+        log.warning("Cannot send panel reply prompt for %s: %s", owner_id, exc)
+        await call.answer("تنظیم در این چت باز نشد؛ با پنل یک پنل جدید بساز.", show_alert=True)
+        return False
+
+
 @router.callback_query(F.data.startswith("spamset:"))
 async def cb_spam_set(call: CallbackQuery, state: FSMContext):
     try:
@@ -2299,15 +2338,7 @@ async def cb_spam_set(call: CallbackQuery, state: FSMContext):
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
     prompts = {"target": "آیدی فرد یا گروه را بفرست (مثل @username یا آیدی عددی شناخته‌شده).", "text": "متن پیام را بفرست.", "count": "تعداد پیام را به صورت عدد صحیح مثبت بفرست.", "delay": "فاصله بین پیام‌ها را به ثانیه بفرست؛ مثلاً ۰، ۰.۵ یا ۲."}
-    private_state = FSMContext(storage=state.storage, key=StorageKey(bot_id=call.bot.id, chat_id=owner_id, user_id=owner_id))
-    try:
-        await call.bot.send_message(owner_id, prompts[field] + "\nبرای لغو /cancel را بزن.")
-        await private_state.set_state(SpamSetup.waiting_value)
-        await private_state.update_data(owner_id=owner_id, spam_field=field)
-        await call.answer("در پیوی ربات بفرست")
-    except Exception:
-        log.exception("Could not request spam setting for %s", owner_id)
-        await call.answer("ابتدا ربات را در پیوی استارت کن.", show_alert=True)
+    await _ask_in_panel_chat(call, owner_id, "spam_" + field, prompts[field])
 
 
 @router.message(SpamSetup.waiting_value)
@@ -2406,15 +2437,7 @@ async def cb_secretary_text(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    private_state = FSMContext(storage=state.storage, key=StorageKey(bot_id=call.bot.id, chat_id=owner_id, user_id=owner_id))
-    try:
-        await call.bot.send_message(owner_id, "✏️ متن دلخواه منشی را همین‌جا بفرست. برای لغو /cancel را بزن.")
-        await private_state.set_state(SecretarySetup.waiting_text)
-        await private_state.update_data(owner_id=owner_id)
-        await call.answer("متن را در پیوی ربات بفرست")
-    except Exception:
-        log.exception("Cannot start secretary text setup for %s", owner_id)
-        await call.answer("ابتدا ربات را در پیوی استارت کن.", show_alert=True)
+    await _ask_in_panel_chat(call, owner_id, "secretary_text", "✏️ متن دلخواه منشی را بفرست.")
 
 
 @router.message(SecretarySetup.waiting_text)
@@ -2443,13 +2466,7 @@ async def cb_set_reaction_emoji(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    await state.set_state(ReactionSetup.waiting_emoji)
-    await state.update_data(owner_id=owner_id)
-    await call.answer()
-    try:
-        await call.bot.send_message(owner_id, "ایموجی ری‌اکشن رو بفرست (مثلاً ❤️ یا 🔥).\nبرای لغو /cancel بزن.")
-    except Exception:
-        pass
+    await _ask_in_panel_chat(call, owner_id, "reaction_emoji", "ایموجی ری‌اکشن را بفرست، مثلاً ❤️ یا 🔥.")
 
 
 @router.callback_query(F.data.startswith("fn:"))
@@ -2565,24 +2582,7 @@ async def cb_set_force_join_prompt(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    pending_forcejoin_input.add(owner_id)
-    pending_name_input.discard(owner_id)
-    pending_bio_input.discard(owner_id)
-    try:
-        await state.set_state(ForceJoinSetup.waiting_target)
-        await state.update_data(owner_id=owner_id)
-    except Exception:
-        pass
-    await call.answer("لینک/یوزرنیم کانال یا گپ رو تو پیوی ربات بفرست", show_alert=True)
-    try:
-        await call.bot.send_message(
-            owner_id,
-            "✏️ لینک یا یوزرنیم کانال/گپ رو بفرست.\n"
-            "مثال: @mychannel یا https://t.me/mychannel\n"
-            "(برای لغو /cancel بزن)"
-        )
-    except Exception:
-        pass
+    await _ask_in_panel_chat(call, owner_id, "force_join_target", "لینک یا آیدی کانال یا گروه را بفرست.")
 
 
 @router.callback_query(F.data.startswith("clear_force_join:"))
@@ -2609,18 +2609,7 @@ async def cb_set_name_prompt(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    pending_name_input.add(owner_id)
-    pending_bio_input.discard(owner_id)
-    try:
-        await state.set_state(NameSetup.waiting_name)
-        await state.update_data(owner_id=owner_id)
-    except Exception:
-        pass
-    await call.answer("اسم جدید رو تو پیوی ربات بفرست", show_alert=True)
-    try:
-        await call.bot.send_message(owner_id, "✏️ اسم جدید رو بفرست.\n(برای لغو /cancel بزن)")
-    except Exception:
-        pass
+    await _ask_in_panel_chat(call, owner_id, "base_name", "اسم جدید را بفرست.")
 
 
 @router.callback_query(F.data.startswith("sbp:"))
@@ -2629,18 +2618,7 @@ async def cb_set_bio_prompt(call: CallbackQuery, state: FSMContext):
     if call.from_user.id != owner_id:
         await call.answer("این پنل برای شما نیست.", show_alert=True)
         return
-    pending_bio_input.add(owner_id)
-    pending_name_input.discard(owner_id)
-    try:
-        await state.set_state(BioSetup.waiting_bio)
-        await state.update_data(owner_id=owner_id)
-    except Exception:
-        pass
-    await call.answer("بیو جدید رو تو پیوی ربات بفرست", show_alert=True)
-    try:
-        await call.bot.send_message(owner_id, "✏️ بیو جدید رو بفرست.\n(برای لغو /cancel بزن)")
-    except Exception:
-        pass
+    await _ask_in_panel_chat(call, owner_id, "base_bio", "بیوی جدید را بفرست.")
 
 
 @router.callback_query(F.data.startswith("toggle:"))
@@ -2712,23 +2690,7 @@ async def cb_toggle(call: CallbackQuery, state: FSMContext):
     if setting in ("auto_reaction", "auto_reaction_big") and new_state:
         emoji = (db.get_setting(owner_id, "reaction_emoji", "") or "").strip()
         if not emoji:
-            await call.answer("روشن شد — ایموجی رو بفرست")
-            menu_key = find_menu_for_toggle(setting)
-            if menu_key:
-                text, markup = build_submenu(owner_id, menu_key)
-                try:
-                    if call.inline_message_id:
-                        await call.bot.edit_message_text(text, inline_message_id=call.inline_message_id, reply_markup=markup)
-                    else:
-                        await call.message.edit_text(text, reply_markup=markup)
-                except Exception:
-                    pass
-            await state.set_state(ReactionSetup.waiting_emoji)
-            await state.update_data(owner_id=owner_id)
-            try:
-                await call.bot.send_message(owner_id, "ایموجی ری‌اکشن رو بفرست (مثلاً ❤️ یا 🔥).\nبرای لغو /cancel بزن.")
-            except Exception:
-                pass
+            await _ask_in_panel_chat(call, owner_id, "reaction_emoji", "ایموجی ری‌اکشن را بفرست، مثلاً ❤️ یا 🔥.")
             return
         # emoji already set, just refresh menu
 
