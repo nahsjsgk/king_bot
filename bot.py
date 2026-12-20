@@ -143,6 +143,10 @@ class SelfActivate(StatesGroup):
     waiting_password = State()
 
 
+class SpamSetup(StatesGroup):
+    waiting_value = State()
+
+
 class SecretarySetup(StatesGroup):
     waiting_text = State()
 
@@ -1119,7 +1123,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "calculator_commands": {"title":"ماشین حساب","text":"ماشین حساب\n\nاستفاده:\nحساب 2+2*5","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "voice_convert": {"title":"تبدیل متن به ویس","text":"تبدیل متن به ویس\n\nریپلای روی متن و بزن: ویس","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "font_commands": {"title":"فونت پیام","text":f"فونت پیام\n\nوضعیت: {on_off_fa(owner_id,'font_mode')}\n\nفونت‌های تزئینی برای پیام‌ها.","buttons":[[(f"فونت پیام: {on_off_label(owner_id,'font_mode')}",f"toggle:font_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "spam_commands": {"title":"اسپم","text":"اسپم\n\nاسپم <تعداد> | <متن>\n(با مسئولیت خودتان)","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "spam_commands": {"title":"اسپم","text":("ارسال تکراری\n\n"+f"مقصد: {html.escape(db.get_setting(owner_id, 'spam_target', '') or 'تنظیم نشده')}\n"+f"متن: {html.escape((db.get_setting(owner_id, 'spam_text', '') or 'تنظیم نشده')[:250])}\n"+f"تعداد: {html.escape(db.get_setting(owner_id, 'spam_count', '') or 'تنظیم نشده')}\n\nحداکثر ۱۰۰ پیام، با فاصله ۲ ثانیه. فقط در چت مجاز استفاده کن."),"buttons":[[("👤 آیدی فرد یا گروه",f"spamset:target:{owner_id}"),("✏️ متن پیام",f"spamset:text:{owner_id}")],[("🔢 تعداد پیام",f"spamset:count:{owner_id}")],[("▶️ شروع",f"spamstart:{owner_id}"),("⏹ لغو ارسال",f"spamstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "weather_commands": {"title":"آب و هوا","text":"آب و هوا\n\nاستفاده: هوا <نام شهر>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "currency_commands": {"title":"نرخ ارز","text":"نرخ ارز\n\nاستفاده: ارز","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "info_commands": {"title":"اطلاعات کاربر","text":"اطلاعات کاربر\n\nریپلای روی کاربر و بزن: اطلاعات","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -2278,6 +2282,99 @@ async def cb_account_info_panel(call: CallbackQuery):
     except Exception:
         pass
     await call.answer()
+
+
+@router.callback_query(F.data.startswith("spamset:"))
+async def cb_spam_set(call: CallbackQuery, state: FSMContext):
+    try:
+        _, field, uid = call.data.split(":")
+        owner_id = int(uid)
+        if field not in ("target", "text", "count"):
+            raise ValueError("invalid field")
+    except (ValueError, TypeError):
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    prompts = {"target": "آیدی فرد یا گروه را بفرست (مثل @username یا آیدی عددی شناخته‌شده).", "text": "متن پیام را بفرست.", "count": "تعداد را بین ۱ تا ۱۰۰ بفرست."}
+    private_state = FSMContext(storage=state.storage, key=StorageKey(bot_id=call.bot.id, chat_id=owner_id, user_id=owner_id))
+    try:
+        await call.bot.send_message(owner_id, prompts[field] + "\nبرای لغو /cancel را بزن.")
+        await private_state.set_state(SpamSetup.waiting_value)
+        await private_state.update_data(owner_id=owner_id, spam_field=field)
+        await call.answer("در پیوی ربات بفرست")
+    except Exception:
+        log.exception("Could not request spam setting for %s", owner_id)
+        await call.answer("ابتدا ربات را در پیوی استارت کن.", show_alert=True)
+
+
+@router.message(SpamSetup.waiting_value)
+async def spam_setting_receive(message: Message, state: FSMContext):
+    data = await state.get_data()
+    if message.chat.type != "private" or data.get("owner_id") != message.from_user.id:
+        return
+    text = (message.text or "").strip()
+    if text in ("/cancel", "لغو"):
+        await state.clear()
+        await message.answer("لغو شد.")
+        return
+    field = data.get("spam_field")
+    if field not in ("target", "text", "count"):
+        await state.clear()
+        return
+    if not text or len(text) > (3000 if field == "text" else 128):
+        await message.answer("مقدار معتبر و غیرخالی بفرست.")
+        return
+    if field == "count":
+        normalized = text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        if not normalized.isascii() or not normalized.isdigit() or not 1 <= int(normalized) <= 100:
+            await message.answer("تعداد باید بین ۱ تا ۱۰۰ باشد.")
+            return
+        text = str(int(normalized))
+    if field == "target" and any(c.isspace() for c in text):
+        await message.answer("فقط یک آیدی فرد یا گروه بفرست.")
+        return
+    db.set_setting(message.from_user.id, "spam_" + field, text)
+    await state.clear()
+    await message.answer("✅ ذخیره شد. به بخش اسپم برگرد و شروع را بزن.")
+
+
+@router.callback_query(F.data.startswith("spamstart:"))
+async def cb_spam_start(call: CallbackQuery):
+    try:
+        owner_id = int(call.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    if manager is None:
+        await call.answer("سلف فعال نیست.", show_alert=True)
+        return
+    target = db.get_setting(owner_id, "spam_target", "").strip()
+    text = db.get_setting(owner_id, "spam_text", "").strip()
+    count = db.get_setting(owner_id, "spam_count", "").strip()
+    if not target or not text or not count.isascii() or not count.isdigit() or not 1 <= int(count) <= 100:
+        await call.answer("اول مقصد، متن و تعداد معتبر را تنظیم کن.", show_alert=True)
+        return
+    ok, note = manager.start_repeated_send(owner_id, target, text, int(count), call.bot)
+    await call.answer(note, show_alert=not ok)
+
+
+@router.callback_query(F.data.startswith("spamstop:"))
+async def cb_spam_stop(call: CallbackQuery):
+    try:
+        owner_id = int(call.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    stopped = manager is not None and manager.cancel_repeated_send(owner_id)
+    await call.answer("درخواست توقف ارسال شد" if stopped else "ارسالی در حال اجرا نیست.")
 
 
 @router.callback_query(F.data.startswith("secretary_text:"))

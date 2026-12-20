@@ -2092,6 +2092,7 @@ class SelfbotManager:
         self.db = db
         self.instances: Dict[int, UserbotInstance] = {}
         self._tasks: Dict[int, asyncio.Task] = {}
+        self._repeated_send_tasks: Dict[int, asyncio.Task] = {}
         self._lock = asyncio.Lock()
 
     async def start_for_user(self, user_id: int, session_string: str) -> UserbotInstance:
@@ -2171,6 +2172,56 @@ class SelfbotManager:
 
     def get_instance(self, user_id: int):
         return self.instances.get(user_id)
+
+    def start_repeated_send(self, user_id, target, text, count, bot):
+        inst = self.instances.get(user_id)
+        if not inst or not inst.running or not inst.client:
+            return False, "سلف فعال نیست."
+        existing = self._repeated_send_tasks.get(user_id)
+        if existing and not existing.done():
+            return False, "یک ارسال در حال اجراست؛ اول لغوش کن."
+        if not 1 <= count <= 100:
+            return False, "تعداد باید بین ۱ تا ۱۰۰ باشد."
+
+        async def run():
+            sent = 0
+            reason = "✅ ارسال تمام شد"
+            try:
+                peer = int(target) if target.lstrip("-").isdigit() else target
+                entity = await inst.client.get_input_entity(peer)
+                for index in range(count):
+                    if not inst.running:
+                        reason = "⏹ سلف متوقف شد"
+                        break
+                    await inst.client.send_message(entity, text, parse_mode=None)
+                    sent += 1
+                    if index + 1 < count:
+                        await asyncio.sleep(2)
+            except asyncio.CancelledError:
+                reason = "⏹ ارسال لغو شد"
+            except Exception as exc:
+                log.warning("Repeated send failed for %s: %s", user_id, exc)
+                reason = "❌ ارسال متوقف شد؛ مقصد یا محدودیت تلگرام را بررسی کن"
+            finally:
+                self._repeated_send_tasks.pop(user_id, None)
+                try:
+                    await bot.send_message(user_id, f"{reason}؛ {sent} از {count} پیام ارسال شد.")
+                except Exception:
+                    log.exception("Could not send repeated-send result to %s", user_id)
+        task = asyncio.create_task(run())
+        self._repeated_send_tasks[user_id] = task
+        def cleanup(done):
+            if self._repeated_send_tasks.get(user_id) is done:
+                self._repeated_send_tasks.pop(user_id, None)
+        task.add_done_callback(cleanup)
+        return True, "ارسال شروع شد"
+
+    def cancel_repeated_send(self, user_id):
+        task = self._repeated_send_tasks.get(user_id)
+        if not task or task.done():
+            return False
+        task.cancel()
+        return True
 
     async def apply_profile_font(self, user_id: int, target: str) -> tuple[bool, str]:
         """Apply the selected font to the live profile, including an active clock."""
