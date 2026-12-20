@@ -4,6 +4,7 @@ Runs on the user's own Telegram account using a saved StringSession.
 """
 import asyncio
 import logging
+import math
 import time
 import json
 import secrets
@@ -2173,15 +2174,15 @@ class SelfbotManager:
     def get_instance(self, user_id: int):
         return self.instances.get(user_id)
 
-    def start_repeated_send(self, user_id, target, text, count, bot):
+    def start_repeated_send(self, user_id, target, text, count, bot, delay=2):
         inst = self.instances.get(user_id)
         if not inst or not inst.running or not inst.client:
             return False, "سلف فعال نیست."
         existing = self._repeated_send_tasks.get(user_id)
         if existing and not existing.done():
             return False, "یک ارسال در حال اجراست؛ اول لغوش کن."
-        if not 1 <= count <= 100:
-            return False, "تعداد باید بین ۱ تا ۱۰۰ باشد."
+        if not isinstance(count, int) or count < 1 or not math.isfinite(delay) or delay < 0:
+            return False, "تعداد یا فاصله نامعتبر است."
 
         async def run():
             sent = 0
@@ -2189,14 +2190,14 @@ class SelfbotManager:
             try:
                 peer = int(target) if target.lstrip("-").isdigit() else target
                 entity = await inst.client.get_input_entity(peer)
-                for index in range(count):
+                while sent < count:
                     if not inst.running:
                         reason = "⏹ سلف متوقف شد"
                         break
                     await inst.client.send_message(entity, text, parse_mode=None)
                     sent += 1
-                    if index + 1 < count:
-                        await asyncio.sleep(2)
+                    if sent < count:
+                        await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 reason = "⏹ ارسال لغو شد"
             except Exception as exc:
