@@ -2295,21 +2295,37 @@ async def _ask_in_panel_chat(call: CallbackQuery, owner_id: int, field: str, pro
         if call.inline_message_id:
             mid = _inline_message_number(call.inline_message_id)
             locations = json.loads(db.get_setting(owner_id, "panel_message_locations", "[]"))
-            matches = []
-            for entry in locations:
-                if not isinstance(entry, list) or len(entry) < 2 or not mid or entry[1] not in (0, mid):
-                    continue
-                try:
-                    msg = await inst.client.get_messages(entry[0], ids=mid)
-                    rows = getattr(getattr(msg, "reply_markup", None), "rows", []) or []
-                    if any(getattr(button, "data", None) == call.data.encode() for row in rows for button in row.buttons):
-                        matches.append((entry[0], mid))
-                except Exception:
-                    continue
-            matches = list(dict.fromkeys(matches))
-            if len(matches) != 1:
-                raise ValueError("panel location unknown; open a new panel")
-            chat_id, panel_id = matches[0]
+            if not isinstance(locations, list):
+                raise ValueError("panel location list is invalid")
+            # The saved Telegram message id and chat are authoritative.  The
+            # user account may not receive a copy of inline keyboard markup,
+            # so do not require get_messages() to expose callback buttons.
+            known = list(dict.fromkeys(
+                (entry[0], entry[1]) for entry in locations
+                if isinstance(entry, list) and len(entry) >= 2
+                and isinstance(entry[0], int) and mid and entry[1] == mid
+            ))
+            if len(known) == 1:
+                chat_id, panel_id = known[0]
+            else:
+                # If sending the inline result returned no message ID, locate
+                # it in recorded chats by the exact owner-scoped button data.
+                matches = []
+                chats = list(dict.fromkeys(entry[0] for entry in locations
+                    if isinstance(entry, list) and len(entry) >= 2 and isinstance(entry[0], int)))
+                for chat in chats:
+                    try:
+                        async for msg in inst.client.iter_messages(chat, limit=100):
+                            rows = getattr(getattr(msg, "reply_markup", None), "rows", []) or []
+                            if any(getattr(button, "data", None) == call.data.encode() for row in rows for button in row.buttons):
+                                if mid is None or msg.id == mid:
+                                    matches.append((chat, msg.id))
+                    except Exception as exc:
+                        log.warning("Panel search failed for %s chat %s: %s", owner_id, chat, exc)
+                matches = list(dict.fromkeys(matches))
+                if len(matches) != 1:
+                    raise ValueError("panel location missing or ambiguous")
+                chat_id, panel_id = matches[0]
         else:
             chat_id, panel_id = call.message.chat.id, call.message.message_id
         sent = await inst.client.send_message(chat_id, prompt + "\nروی همین پیام ریپلای کن؛ برای لغو «لغو» بفرست.", reply_to=panel_id, parse_mode=None)
