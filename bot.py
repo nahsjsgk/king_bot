@@ -1126,7 +1126,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "voice_convert": {"title":"تبدیل متن به ویس","text":"تبدیل متن به ویس\n\nریپلای روی متن و بزن: ویس","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "font_commands": {"title":"فونت پیام","text":f"فونت پیام\n\nوضعیت: {on_off_fa(owner_id,'font_mode')}\n\nفونت‌های تزئینی برای پیام‌ها.","buttons":[[(f"فونت پیام: {on_off_label(owner_id,'font_mode')}",f"toggle:font_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "spam_commands": {"title":"اسپم","text":("ارسال تکراری\n\n"+f"مقصد: {html.escape(db.get_setting(owner_id, 'spam_target', '') or 'تنظیم نشده')}\n"+f"متن: {html.escape((db.get_setting(owner_id, 'spam_text', '') or 'تنظیم نشده')[:250])}\n"+f"تعداد: {html.escape(db.get_setting(owner_id, 'spam_count', '') or 'تنظیم نشده')}\n"+f"فاصله: {html.escape(db.get_setting(owner_id, 'spam_delay', '2'))} ثانیه\n\nفقط در چت مجاز استفاده کن."),"buttons":[[("👤 آیدی فرد یا گروه",f"spamset:target:{owner_id}"),("✏️ متن پیام",f"spamset:text:{owner_id}")],[("🔢 تعداد پیام",f"spamset:count:{owner_id}"),("⏱ فاصله پیام",f"spamset:delay:{owner_id}")],[("▶️ شروع",f"spamstart:{owner_id}"),("⏹ لغو ارسال",f"spamstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "reporter_commands": {"title":"ریپورتر","text":"ریپورتر\n\nمقصدها:\n@DoubleyourPolkadddott\n@Double_your_polkadot7684\n@Double_your_polkadot7610\n\nبا زدن دکمه، برای هر مقصد یک گزارش با دلیل «سایر» از اکانت شما به تلگرام ارسال می‌شود. گزارش فقط در صورت اطمینان.","buttons":[[("▶️ شروع گزارش",f"reportfixed:{owner_id}"),("⏹ پایان گزارش",f"reportstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "reporter_commands": {"title":"ریپورتر","text":"ریپورتر\n\nمقصدها:\n@DoubleyourPolkadddott\n@Double_your_polkadot7684\n@Double_your_polkadot7610\n\nبا شروع، گزارش‌ها پشت سر هم و با دلیل «سایر» تا زدن پایان ارسال می‌شوند. در صورت خطا یا محدودیت تلگرام ارسال متوقف می‌شود. گزارش فقط در صورت اطمینان.","buttons":[[("▶️ شروع گزارش",f"reportfixed:{owner_id}"),("⏹ پایان گزارش",f"reportstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "weather_commands": {"title":"آب و هوا","text":"آب و هوا\n\nاستفاده: هوا <نام شهر>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "currency_commands": {"title":"نرخ ارز","text":"نرخ ارز\n\nاستفاده: ارز","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "info_commands": {"title":"اطلاعات کاربر","text":"اطلاعات کاربر\n\nریپلای روی کاربر و بزن: اطلاعات","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -2371,21 +2371,32 @@ async def cb_report_fixed(call: CallbackQuery):
         ("@Double_your_polkadot7610", "The person is scamer"),
     )
     async def send_reports():
-        results = []
+        counts = {target: 0 for target, _ in targets}
+        reason = "⏹ ارسال متوقف شد."
         try:
+            resolved = []
             for target, message in targets:
-                try:
-                    peer = await inst.client.get_input_entity(target)
+                peer = await inst.client.get_input_entity(target)
+                resolved.append((target, peer, message))
+            while inst.running:
+                for target, peer, message in resolved:
+                    if not inst.running:
+                        break
                     ok = await inst.client(ReportPeerRequest(peer=peer, reason=InputReportReasonOther(), message=message))
-                    results.append(f"{target}: {'✅ ارسال شد' if ok is True else '⚠️ تأیید نشد'}")
-                except Exception as exc:
-                    log.warning("Report for %s by %s failed: %s", target, owner_id, exc)
-                    results.append(f"{target}: ❌ ناموفق")
+                    if ok is not True:
+                        raise RuntimeError(f"Telegram did not confirm report for {target}")
+                    counts[target] += 1
+                    # Yield to allow stop callbacks even if a client call completes immediately.
+                    await asyncio.sleep(0)
         except asyncio.CancelledError:
-            results.append("⏹ متوقف شد؛ نتیجه درخواست در حال ارسال ممکن است نامشخص باشد.")
+            reason = "⏹ با دکمه پایان متوقف شد؛ وضعیت درخواست در حال ارسال ممکن است نامشخص باشد."
+        except Exception as exc:
+            log.warning("Repeated reports stopped for %s: %s", owner_id, exc)
+            reason = "❌ ارسال متوقف شد؛ مقصد یا محدودیت تلگرام را بررسی کن."
         finally:
             try:
-                await call.bot.send_message(owner_id, "نتیجه گزارش‌ها:\n" + "\n".join(results))
+                lines = [f"{target}: {count} درخواست تأییدشده" for target, count in counts.items()]
+                await call.bot.send_message(owner_id, reason + "\n" + "\n".join(lines))
             except Exception:
                 log.exception("Could not deliver report results to %s", owner_id)
     task = asyncio.create_task(send_reports())
