@@ -821,6 +821,7 @@ SECTIONS: List[Tuple[str, str, List[Tuple[str, str, str]]]] = [
         ("تبدیل متن به ویس", "voice_convert", "menu"),
         ("فونت پیام", "font_commands", "menu"),
         ("اسپم", "spam_commands", "menu"),
+        ("ریپورتر", "reporter_commands", "menu"),
         ("آب و هوا", "weather_commands", "menu"),
         ("نرخ ارز", "currency_commands", "menu"),
         ("اطلاعات کاربر", "info_commands", "menu"),
@@ -1125,6 +1126,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "voice_convert": {"title":"تبدیل متن به ویس","text":"تبدیل متن به ویس\n\nریپلای روی متن و بزن: ویس","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "font_commands": {"title":"فونت پیام","text":f"فونت پیام\n\nوضعیت: {on_off_fa(owner_id,'font_mode')}\n\nفونت‌های تزئینی برای پیام‌ها.","buttons":[[(f"فونت پیام: {on_off_label(owner_id,'font_mode')}",f"toggle:font_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "spam_commands": {"title":"اسپم","text":("ارسال تکراری\n\n"+f"مقصد: {html.escape(db.get_setting(owner_id, 'spam_target', '') or 'تنظیم نشده')}\n"+f"متن: {html.escape((db.get_setting(owner_id, 'spam_text', '') or 'تنظیم نشده')[:250])}\n"+f"تعداد: {html.escape(db.get_setting(owner_id, 'spam_count', '') or 'تنظیم نشده')}\n"+f"فاصله: {html.escape(db.get_setting(owner_id, 'spam_delay', '2'))} ثانیه\n\nفقط در چت مجاز استفاده کن."),"buttons":[[("👤 آیدی فرد یا گروه",f"spamset:target:{owner_id}"),("✏️ متن پیام",f"spamset:text:{owner_id}")],[("🔢 تعداد پیام",f"spamset:count:{owner_id}"),("⏱ فاصله پیام",f"spamset:delay:{owner_id}")],[("▶️ شروع",f"spamstart:{owner_id}"),("⏹ لغو ارسال",f"spamstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "reporter_commands": {"title":"ریپورتر","text":"ریپورتر\n\nمقصد: @DoubleyourPolkadddott\nموضوع: کلاهبرداری و خدمات یا محصولات جعلی\nتوضیح: Owner this Channel is Scammer\n\nبا زدن دکمه، یک گزارش از اکانت سلف شما به تلگرام فرستاده می‌شود. فقط در صورت اطمینان گزارش کن.","buttons":[[("🚩 ارسال گزارش",f"reportfixed:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "weather_commands": {"title":"آب و هوا","text":"آب و هوا\n\nاستفاده: هوا <نام شهر>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "currency_commands": {"title":"نرخ ارز","text":"نرخ ارز\n\nاستفاده: ارز","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "info_commands": {"title":"اطلاعات کاربر","text":"اطلاعات کاربر\n\nریپلای روی کاربر و بزن: اطلاعات","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -2338,6 +2340,37 @@ async def _ask_in_panel_chat(call: CallbackQuery, owner_id: int, field: str, pro
         log.warning("Cannot send panel reply prompt for %s: %s", owner_id, exc)
         await call.answer("تنظیم در این چت باز نشد؛ با پنل یک پنل جدید بساز.", show_alert=True)
         return False
+
+
+@router.callback_query(F.data.startswith("reportfixed:"))
+async def cb_report_fixed(call: CallbackQuery):
+    try:
+        owner_id = int(call.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    inst = manager.get_instance(owner_id) if manager is not None else None
+    if not inst or not inst.running or not inst.client:
+        await call.answer("سلف فعال نیست.", show_alert=True)
+        return
+    try:
+        from telethon.tl.functions.account import ReportPeerRequest
+        from telethon.tl.types import InputReportReasonOther
+        peer = await inst.client.get_input_entity("@DoubleyourPolkadddott")
+        result = await inst.client(ReportPeerRequest(
+            peer=peer, reason=InputReportReasonOther(),
+            message="Owner this Channel is Scammer"
+        ))
+        if result is not True:
+            await call.answer("تلگرام ارسال گزارش را تأیید نکرد.", show_alert=True)
+            return
+        await call.answer("گزارش به تلگرام ارسال شد ✅", show_alert=True)
+    except Exception as exc:
+        log.warning("Channel report failed for %s: %s", owner_id, exc)
+        await call.answer("ارسال گزارش ناموفق بود؛ آیدی یا محدودیت تلگرام را بررسی کن.", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("spamset:"))
