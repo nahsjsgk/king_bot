@@ -1126,7 +1126,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "voice_convert": {"title":"تبدیل متن به ویس","text":"تبدیل متن به ویس\n\nریپلای روی متن و بزن: ویس","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "font_commands": {"title":"فونت پیام","text":f"فونت پیام\n\nوضعیت: {on_off_fa(owner_id,'font_mode')}\n\nفونت‌های تزئینی برای پیام‌ها.","buttons":[[(f"فونت پیام: {on_off_label(owner_id,'font_mode')}",f"toggle:font_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "spam_commands": {"title":"اسپم","text":("ارسال تکراری\n\n"+f"مقصد: {html.escape(db.get_setting(owner_id, 'spam_target', '') or 'تنظیم نشده')}\n"+f"متن: {html.escape((db.get_setting(owner_id, 'spam_text', '') or 'تنظیم نشده')[:250])}\n"+f"تعداد: {html.escape(db.get_setting(owner_id, 'spam_count', '') or 'تنظیم نشده')}\n"+f"فاصله: {html.escape(db.get_setting(owner_id, 'spam_delay', '2'))} ثانیه\n\nفقط در چت مجاز استفاده کن."),"buttons":[[("👤 آیدی فرد یا گروه",f"spamset:target:{owner_id}"),("✏️ متن پیام",f"spamset:text:{owner_id}")],[("🔢 تعداد پیام",f"spamset:count:{owner_id}"),("⏱ فاصله پیام",f"spamset:delay:{owner_id}")],[("▶️ شروع",f"spamstart:{owner_id}"),("⏹ لغو ارسال",f"spamstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "reporter_commands": {"title":"ریپورتر","text":"ریپورتر\n\nمقصدها:\n@DoubleyourPolkadddott\n@Double_your_polkadot7684\n@Double_your_polkadot7610\n\nبا زدن دکمه، برای هر مقصد یک گزارش با دلیل «سایر» از اکانت شما به تلگرام ارسال می‌شود. گزارش فقط در صورت اطمینان.","buttons":[[("🚩 گزارش هر سه",f"reportfixed:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "reporter_commands": {"title":"ریپورتر","text":"ریپورتر\n\nمقصدها:\n@DoubleyourPolkadddott\n@Double_your_polkadot7684\n@Double_your_polkadot7610\n\nبا زدن دکمه، برای هر مقصد یک گزارش با دلیل «سایر» از اکانت شما به تلگرام ارسال می‌شود. گزارش فقط در صورت اطمینان.","buttons":[[("▶️ شروع گزارش",f"reportfixed:{owner_id}"),("⏹ پایان گزارش",f"reportstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "weather_commands": {"title":"آب و هوا","text":"آب و هوا\n\nاستفاده: هوا <نام شهر>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "currency_commands": {"title":"نرخ ارز","text":"نرخ ارز\n\nاستفاده: ارز","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "info_commands": {"title":"اطلاعات کاربر","text":"اطلاعات کاربر\n\nریپلای روی کاربر و بزن: اطلاعات","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -2342,6 +2342,9 @@ async def _ask_in_panel_chat(call: CallbackQuery, owner_id: int, field: str, pro
         return False
 
 
+_report_tasks: Dict[int, asyncio.Task] = {}
+
+
 @router.callback_query(F.data.startswith("reportfixed:"))
 async def cb_report_fixed(call: CallbackQuery):
     try:
@@ -2356,6 +2359,10 @@ async def cb_report_fixed(call: CallbackQuery):
     if not inst or not inst.running or not inst.client:
         await call.answer("سلف فعال نیست.", show_alert=True)
         return
+    current = _report_tasks.get(owner_id)
+    if current and not current.done():
+        await call.answer("گزارش‌ها در حال ارسال هستند.")
+        return
     from telethon.tl.functions.account import ReportPeerRequest
     from telethon.tl.types import InputReportReasonOther
     targets = (
@@ -2363,22 +2370,49 @@ async def cb_report_fixed(call: CallbackQuery):
         ("@Double_your_polkadot7684", "The person is scamer"),
         ("@Double_your_polkadot7610", "The person is scamer"),
     )
-    # Answer the callback promptly; each report can require network requests.
-    await call.answer("ارسال گزارش‌ها شروع شد")
-    results = []
-    for target, message in targets:
+    async def send_reports():
+        results = []
         try:
-            peer = await inst.client.get_input_entity(target)
-            ok = await inst.client(ReportPeerRequest(peer=peer, reason=InputReportReasonOther(), message=message))
-            results.append(f"{target}: {'✅ ارسال شد' if ok is True else '⚠️ تأیید نشد'}")
-        except Exception as exc:
-            log.warning("Report for %s by %s failed: %s", target, owner_id, exc)
-            results.append(f"{target}: ❌ ناموفق")
-    try:
-        await call.bot.send_message(owner_id, "نتیجه گزارش‌ها:\n" + "\n".join(results))
-    except Exception:
-        log.exception("Could not deliver report results to %s", owner_id)
+            for target, message in targets:
+                try:
+                    peer = await inst.client.get_input_entity(target)
+                    ok = await inst.client(ReportPeerRequest(peer=peer, reason=InputReportReasonOther(), message=message))
+                    results.append(f"{target}: {'✅ ارسال شد' if ok is True else '⚠️ تأیید نشد'}")
+                except Exception as exc:
+                    log.warning("Report for %s by %s failed: %s", target, owner_id, exc)
+                    results.append(f"{target}: ❌ ناموفق")
+        except asyncio.CancelledError:
+            results.append("⏹ متوقف شد؛ نتیجه درخواست در حال ارسال ممکن است نامشخص باشد.")
+        finally:
+            try:
+                await call.bot.send_message(owner_id, "نتیجه گزارش‌ها:\n" + "\n".join(results))
+            except Exception:
+                log.exception("Could not deliver report results to %s", owner_id)
+    task = asyncio.create_task(send_reports())
+    _report_tasks[owner_id] = task
+    def cleanup(done):
+        if _report_tasks.get(owner_id) is done:
+            _report_tasks.pop(owner_id, None)
+    task.add_done_callback(cleanup)
+    await call.answer("ارسال گزارش‌ها شروع شد")
 
+
+@router.callback_query(F.data.startswith("reportstop:"))
+async def cb_report_stop(call: CallbackQuery):
+    try:
+        owner_id = int(call.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await call.answer("داده نامعتبر", show_alert=True)
+        return
+    if call.from_user.id != owner_id:
+        await call.answer("این پنل برای شما نیست.", show_alert=True)
+        return
+    task = _report_tasks.get(owner_id)
+    if not task or task.done():
+        await call.answer("ارسالی در حال اجرا نیست.")
+        return
+    task.cancel()
+    await call.answer("درخواست توقف ارسال شد")
 
 
 @router.callback_query(F.data.startswith("spamset:"))
