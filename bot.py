@@ -1126,7 +1126,7 @@ def submenu_def(owner_id: int, key: str) -> Dict:
         "voice_convert": {"title":"تبدیل متن به ویس","text":"تبدیل متن به ویس\n\nریپلای روی متن و بزن: ویس","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "font_commands": {"title":"فونت پیام","text":f"فونت پیام\n\nوضعیت: {on_off_fa(owner_id,'font_mode')}\n\nفونت‌های تزئینی برای پیام‌ها.","buttons":[[(f"فونت پیام: {on_off_label(owner_id,'font_mode')}",f"toggle:font_mode:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "spam_commands": {"title":"اسپم","text":("ارسال تکراری\n\n"+f"مقصد: {html.escape(db.get_setting(owner_id, 'spam_target', '') or 'تنظیم نشده')}\n"+f"متن: {html.escape((db.get_setting(owner_id, 'spam_text', '') or 'تنظیم نشده')[:250])}\n"+f"تعداد: {html.escape(db.get_setting(owner_id, 'spam_count', '') or 'تنظیم نشده')}\n"+f"فاصله: {html.escape(db.get_setting(owner_id, 'spam_delay', '2'))} ثانیه\n\nفقط در چت مجاز استفاده کن."),"buttons":[[("👤 آیدی فرد یا گروه",f"spamset:target:{owner_id}"),("✏️ متن پیام",f"spamset:text:{owner_id}")],[("🔢 تعداد پیام",f"spamset:count:{owner_id}"),("⏱ فاصله پیام",f"spamset:delay:{owner_id}")],[("▶️ شروع",f"spamstart:{owner_id}"),("⏹ لغو ارسال",f"spamstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
-        "reporter_commands": {"title":"ریپورتر","text":"ریپورتر\n\nمقصد: @DoubleyourPolkadddott\nدلیل درخواستی: کلاهبرداری یا تقلب ← ادعاهای مالی فریبنده و غیرواقعی\nتوضیح: Owner this Channel is Scammer\nهر گزارش شامل ۵ پیام اخیر کانال است. ارسال تا زدن پایان یا بروز خطا ادامه دارد. فقط در صورت اطمینان گزارش کن.","buttons":[[("▶️ شروع گزارش",f"reportfixed:{owner_id}"),("⏹ پایان گزارش",f"reportstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
+        "reporter_commands": {"title":"ریپورتر","text":"ریپورتر\n\nمقصد: @Zahra135879\nدلیل: سایر\n\nگزارش با توضیح ثبت‌شده تا زدن پایان یا بروز خطا تکرار می‌شود. فقط در صورت اطمینان گزارش کن.","buttons":[[("▶️ شروع گزارش",f"reportfixed:{owner_id}"),("⏹ پایان گزارش",f"reportstop:{owner_id}")],[("بازگشت",f"cmds_back:{owner_id}")]]},
         "weather_commands": {"title":"آب و هوا","text":"آب و هوا\n\nاستفاده: هوا <نام شهر>","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "currency_commands": {"title":"نرخ ارز","text":"نرخ ارز\n\nاستفاده: ارز","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
         "info_commands": {"title":"اطلاعات کاربر","text":"اطلاعات کاربر\n\nریپلای روی کاربر و بزن: اطلاعات","buttons":[[("بازگشت",f"cmds_back:{owner_id}")]]},
@@ -2363,61 +2363,30 @@ async def cb_report_fixed(call: CallbackQuery):
     if current and not current.done():
         await call.answer("گزارش‌ها در حال ارسال هستند.")
         return
-    from telethon.tl.functions.messages import ReportRequest
-    from telethon.tl.types import ReportResultChooseOption, ReportResultAddComment, ReportResultReported
+    from telethon.tl.functions.account import ReportPeerRequest
+    from telethon.tl.types import InputReportReasonOther
 
     async def send_reports():
-        target = "@DoubleyourPolkadddott"
-        description = "Owner this Channel is Scammer"
+        target = "@Zahra135879"
+        description = 'She makes deceptive financial claims in group chats, and I fell for it and my money was stolen. He says, "Invest $100 and immediately get $10,000! Click here: binance-gift.live - Special (VIP) plan is available now!"'
         confirmed = 0
         reason = "⏹ ارسال متوقف شد."
         try:
             peer = await inst.client.get_input_entity(target)
-            # Actual message IDs, not guessed or fabricated.
-            messages = [msg async for msg in inst.client.iter_messages(peer, limit=5)]
-            ids = [msg.id for msg in messages if getattr(msg, "id", None)]
-            if len(ids) < 5:
-                raise RuntimeError("کمتر از پنج پیام قابل دسترسی در کانال است")
             while inst.running:
-                option = b""
-                stage = 0
-                for _ in range(8):
-                    result = await inst.client(ReportRequest(peer=peer, id=ids, option=option, message=description))
-                    if isinstance(result, ReportResultReported):
-                        if stage < 2:
-                            raise RuntimeError("تلگرام مسیر دلخواه کلاهبرداری را تأیید نکرد")
-                        confirmed += 1
-                        break
-                    if isinstance(result, ReportResultAddComment):
-                        option = result.option
-                        continue
-                    if isinstance(result, ReportResultChooseOption):
-                        selected = None
-                        for candidate in result.options:
-                            title = candidate.text.casefold().replace("ي", "ی").replace("ك", "ک")
-                            if stage == 0 and ("scam" in title or "fraud" in title or "کلاهبردار" in title or "تقلب" in title):
-                                selected = candidate
-                                break
-                            if stage == 1 and (("financial" in title and ("misleading" in title or "unrealistic" in title or "false" in title or "deceptive" in title)) or ("مالی" in title and ("فریب" in title or "غیرواقع" in title or "گمراه" in title))):
-                                selected = candidate
-                                break
-                        if selected is None:
-                            raise RuntimeError(f"گزینه درخواستی در مرحله {stage + 1} در پاسخ تلگرام وجود ندارد")
-                        option = selected.option
-                        stage += 1
-                        continue
-                    raise RuntimeError("پاسخ ناشناخته از تلگرام")
-                else:
-                    raise RuntimeError("فرآیند گزارش تکمیل نشد")
+                ok = await inst.client(ReportPeerRequest(peer=peer, reason=InputReportReasonOther(), message=description))
+                if ok is not True:
+                    raise RuntimeError("تلگرام ارسال گزارش را تأیید نکرد")
+                confirmed += 1
                 await asyncio.sleep(0)
         except asyncio.CancelledError:
             reason = "⏹ با دکمه پایان متوقف شد؛ وضعیت درخواست در حال ارسال ممکن است نامشخص باشد."
         except Exception as exc:
-            log.warning("Channel reports stopped for %s: %s", owner_id, exc)
+            log.warning("User reports stopped for %s: %s", owner_id, exc)
             reason = f"❌ ارسال متوقف شد: {str(exc)[:200]}"
         finally:
             try:
-                await call.bot.send_message(owner_id, f"{reason}\nتعداد گزارش‌های تأییدشده تلگرام: {confirmed}")
+                await call.bot.send_message(owner_id, f"{reason}\nتعداد درخواست‌های تأییدشده تلگرام: {confirmed}")
             except Exception:
                 log.exception("Could not deliver report results to %s", owner_id)
     task = asyncio.create_task(send_reports())
